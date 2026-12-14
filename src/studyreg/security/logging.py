@@ -204,25 +204,48 @@ def _add_filter_to_target(target: logging.Logger | logging.Handler) -> PIISafeLo
 def install_pii_safe_logging(
     target: logging.Logger | logging.Handler,
     *,
+    include_descendants: bool = True,
     include_ancestor_handlers: bool = True,
 ) -> PIISafeLoggingFilter:
-    """Attach PIISafeLoggingFilter idempotently to a Handler or Logger propagation chain.
+    """Attach PIISafeLoggingFilter idempotently to a Handler or Logger hierarchy.
 
-    When `target` is a Logger and `include_ancestor_handlers` is True, the filter
-    is attached both to `target` and to every Handler along its active propagation
-    chain so records from descendant loggers are sanitized before handler output.
-    Handlers created or attached later outside this helper are not automatically
-    protected unless explicitly registered.
+    When `target` is a non-root Logger:
+    - Protects `target` and its attached handlers.
+    - When `include_descendants` is True, protects currently registered descendant
+      loggers (`<target.name>.*`) and all handlers attached directly to them,
+      even when a descendant sets `propagate = False`.
+    - When `include_ancestor_handlers` is True, protects handlers on non-root
+      ancestors along the active propagation chain without mutating root or
+      unrelated third-party logger handlers.
+
+    Loggers or handlers created and attached later outside this helper are not
+    automatically protected unless registered explicitly.
     """
     primary_filter = _add_filter_to_target(target)
-    if isinstance(target, logging.Logger) and include_ancestor_handlers:
+    if not isinstance(target, logging.Logger):
+        return primary_filter
+
+    for handler in target.handlers:
+        _add_filter_to_target(handler)
+
+    if include_descendants and target.name != "root":
+        prefix = f"{target.name}."
+        for obj in list(logging.Logger.manager.loggerDict.values()):
+            if isinstance(obj, logging.Logger) and obj.name.startswith(prefix):
+                _add_filter_to_target(obj)
+                for handler in obj.handlers:
+                    _add_filter_to_target(handler)
+
+    if include_ancestor_handlers and target.name != "root":
+        root_logger = logging.getLogger()
         current: logging.Logger | None = target
-        while current is not None:
+        while current is not None and current is not root_logger:
             for handler in current.handlers:
                 _add_filter_to_target(handler)
             if not current.propagate:
                 break
             current = current.parent
+
     return primary_filter
 
 

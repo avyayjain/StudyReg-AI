@@ -179,6 +179,8 @@ def test_descendant_logger_records_are_scrubbed_before_configured_handlers() -> 
     studyreg_logger = logging.getLogger("studyreg")
     child_logger = logging.getLogger("studyreg.api.routes.health")
     old_level = studyreg_logger.level
+    old_studyreg_filters = list(studyreg_logger.filters)
+    old_child_filters = list(child_logger.filters)
     studyreg_logger.addHandler(handler)
     studyreg_logger.setLevel(logging.INFO)
     child_logger.filters.clear()
@@ -204,6 +206,8 @@ def test_descendant_logger_records_are_scrubbed_before_configured_handlers() -> 
     finally:
         studyreg_logger.removeHandler(handler)
         studyreg_logger.setLevel(old_level)
+        studyreg_logger.filters[:] = old_studyreg_filters
+        child_logger.filters[:] = old_child_filters
 
     output = stream.getvalue()
     assert "child.user@example.de" not in output
@@ -214,6 +218,159 @@ def test_descendant_logger_records_are_scrubbed_before_configured_handlers() -> 
     assert REDACTED_PHONE in output
     assert REDACTED_STUDENT_ID in output
     assert REDACTED_IBAN in output
+
+
+def test_direct_child_handler_propagation_and_idempotency() -> None:
+    """Direct child handlers are scrubbed for propagate=True/False without duplicating filters."""
+    child_stream = io.StringIO()
+    child_handler = logging.StreamHandler(child_stream)
+    child_handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+
+    parent_stream = io.StringIO()
+    parent_handler = logging.StreamHandler(parent_stream)
+    parent_handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+
+    thirdparty_stream = io.StringIO()
+    thirdparty_handler = logging.StreamHandler(thirdparty_stream)
+
+    root_stream = io.StringIO()
+    root_handler = logging.StreamHandler(root_stream)
+
+    studyreg_logger = logging.getLogger("studyreg")
+    child_logger = logging.getLogger("studyreg.api.routes.health")
+    thirdparty_logger = logging.getLogger("thirdparty.unrelated")
+    root_logger = logging.getLogger()
+
+    old_studyreg_level = studyreg_logger.level
+    old_child_level = child_logger.level
+    old_child_propagate = child_logger.propagate
+    old_studyreg_filters = list(studyreg_logger.filters)
+    old_child_filters = list(child_logger.filters)
+
+    studyreg_logger.filters.clear()
+    child_logger.filters.clear()
+    studyreg_logger.addHandler(parent_handler)
+    studyreg_logger.setLevel(logging.INFO)
+    child_logger.addHandler(child_handler)
+    child_logger.setLevel(logging.INFO)
+    child_logger.propagate = True
+    thirdparty_logger.addHandler(thirdparty_handler)
+    root_logger.addHandler(root_handler)
+
+    cfg = Settings(
+        _env_file=None,
+        APP_ENV="test",
+        SECRET_KEY="direct-child-handler-secret",
+        DATABASE_USER="studyreg_app",
+        DATABASE_PASS="TestAppPass#123",
+        MIGRATION_USER="studyreg_migrator",
+        MIGRATION_PASS="TestMigPass#123",
+    )
+    try:
+        api_main.create_app(cfg)
+        api_main.create_app(cfg)
+        install_pii_safe_logging(studyreg_logger)
+
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in child_handler.filters) == 1
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in parent_handler.filters) == 1
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in child_logger.filters) == 1
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in thirdparty_handler.filters) == 0
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in root_handler.filters) == 0
+
+        # A & B: Direct child handler + propagation enabled
+        child_logger.info(
+            "Student child.direct@example.de tel +49 30 7654321 "
+            "Matrikelnummer 7654321 IBAN DE89 3704 0044 0532 0130 00"
+        )
+        for out in (child_stream.getvalue(), parent_stream.getvalue()):
+            assert "child.direct@example.de" not in out
+            assert "+49 30 7654321" not in out
+            assert "7654321" not in out
+            assert "DE89 3704 0044 0532 0130 00" not in out
+            assert REDACTED_EMAIL in out
+            assert REDACTED_PHONE in out
+            assert REDACTED_STUDENT_ID in out
+            assert REDACTED_IBAN in out
+
+        # B: propagate=False still protects the direct child handler while halting parent delivery
+        child_stream.seek(0)
+        child_stream.truncate(0)
+        parent_stream.seek(0)
+        parent_stream.truncate(0)
+        child_logger.propagate = False
+        child_logger.info("Isolated child message from private@example.org")
+
+        isolated_out = child_stream.getvalue()
+        assert "private@example.org" not in isolated_out
+        assert REDACTED_EMAIL in isolated_out
+        assert parent_stream.getvalue() == ""
+    finally:
+        child_logger.removeHandler(child_handler)
+        studyreg_logger.removeHandler(parent_handler)
+        thirdparty_logger.removeHandler(thirdparty_handler)
+        root_logger.removeHandler(root_handler)
+        child_logger.propagate = old_child_propagate
+        child_logger.setLevel(old_child_level)
+        studyreg_logger.setLevel(old_studyreg_level)
+        child_logger.filters[:] = old_child_filters
+        studyreg_logger.filters[:] = old_studyreg_filters
+
+
+def test_descendant_and_parent_handlers_do_not_leak_on_scrub_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When sanitization fails, neither child nor parent handlers emit the raw message."""
+    from studyreg.security import logging as sec_logging
+
+    child_stream = io.StringIO()
+    child_handler = logging.StreamHandler(child_stream)
+    parent_stream = io.StringIO()
+    parent_handler = logging.StreamHandler(parent_stream)
+
+    studyreg_logger = logging.getLogger("studyreg")
+    child_logger = logging.getLogger("studyreg.api.routes.health")
+    old_studyreg_level = studyreg_logger.level
+    old_child_level = child_logger.level
+    old_child_propagate = child_logger.propagate
+    old_studyreg_filters = list(studyreg_logger.filters)
+    old_child_filters = list(child_logger.filters)
+
+    studyreg_logger.addHandler(parent_handler)
+    studyreg_logger.setLevel(logging.ERROR)
+    child_logger.addHandler(child_handler)
+    child_logger.setLevel(logging.ERROR)
+    child_logger.propagate = True
+
+    cfg = Settings(
+        _env_file=None,
+        APP_ENV="test",
+        SECRET_KEY="descendant-failure-test-secret",
+        DATABASE_USER="studyreg_app",
+        DATABASE_PASS="TestAppPass#123",
+        MIGRATION_USER="studyreg_migrator",
+        MIGRATION_PASS="TestMigPass#123",
+    )
+    try:
+        api_main.create_app(cfg)
+        monkeypatch.setattr(
+            sec_logging,
+            "scrub_pii",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("scrub crashed")),
+        )
+        child_logger.error("Leak check raw.person@example.de IBAN DE89 3704 0044 0532 0130 00")
+    finally:
+        child_logger.removeHandler(child_handler)
+        studyreg_logger.removeHandler(parent_handler)
+        child_logger.propagate = old_child_propagate
+        child_logger.setLevel(old_child_level)
+        studyreg_logger.setLevel(old_studyreg_level)
+        child_logger.filters[:] = old_child_filters
+        studyreg_logger.filters[:] = old_studyreg_filters
+
+    for out in (child_stream.getvalue(), parent_stream.getvalue()):
+        assert "raw.person@example.de" not in out
+        assert "DE89 3704 0044 0532 0130 00" not in out
+        assert "[LOG_MESSAGE_REDACTION_FAILED]" in out
 
 
 def test_logging_filter_sanitizes_stack_info_and_handles_failure(
