@@ -120,6 +120,16 @@ def test_iban_rejects_unicode_lookalikes_and_non_ascii_without_error(
     assert REDACTED_IBAN not in scrubbed
 
 
+def test_iban_rejects_unicode_character_that_uppercases_to_ascii() -> None:
+    """Unicode characters that uppercase to ASCII (e.g. dotless i) are rejected pre-upper."""
+    candidate = "ıE29 AIBK 9311 5212 3456 78"
+
+    assert is_valid_iban(candidate) is False
+    scrubbed = scrub_pii(candidate)
+    assert scrubbed is not None
+    assert REDACTED_IBAN not in scrubbed
+
+
 @pytest.mark.parametrize(
     "raw,expected",
     [

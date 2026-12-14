@@ -99,10 +99,12 @@ class CustomPIIPattern:
 
 def is_valid_iban(candidate: str) -> bool:
     """Return True if `candidate` passes supported-country ISO 13616 and MOD-97 rules."""
-    compact = re.sub(r"[\s\-]", "", candidate).upper()
+    compact = re.sub(r"[\s\-]", "", candidate)
 
-    if not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]+", compact):
+    if not re.fullmatch(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]+", compact):
         return False
+
+    compact = compact.upper()
 
     expected_len = _IBAN_COUNTRY_LENGTHS.get(compact[:2])
     if expected_len is None or len(compact) != expected_len:
