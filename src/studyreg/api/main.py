@@ -33,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application without import-time DB connections."""
     cfg = settings if settings is not None else get_settings()
     using_default_settings = settings is None
+    install_pii_safe_logging(logging.getLogger("studyreg"))
     install_pii_safe_logging(logger)
 
     @asynccontextmanager

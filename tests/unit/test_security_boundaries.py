@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import traceback
 
 import pytest
 
@@ -169,6 +170,108 @@ def test_logging_filter_failure_never_leaks_original_or_recurses(
     assert sanitize_log_text(None) is None
 
 
+def test_descendant_logger_records_are_scrubbed_before_configured_handlers() -> None:
+    """Descendant logger messages (e.g., studyreg.api.routes.health) are scrubbed at handlers."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s:%(name)s:%(message)s"))
+
+    studyreg_logger = logging.getLogger("studyreg")
+    child_logger = logging.getLogger("studyreg.api.routes.health")
+    old_level = studyreg_logger.level
+    studyreg_logger.addHandler(handler)
+    studyreg_logger.setLevel(logging.INFO)
+    child_logger.filters.clear()
+
+    cfg = Settings(
+        _env_file=None,
+        APP_ENV="test",
+        SECRET_KEY="descendant-log-filter-secret",
+        DATABASE_USER="studyreg_app",
+        DATABASE_PASS="TestAppPass#123",
+        MIGRATION_USER="studyreg_migrator",
+        MIGRATION_PASS="TestMigPass#123",
+    )
+    try:
+        api_main.create_app(cfg)
+        api_main.create_app(cfg)
+        assert sum(isinstance(f, PIISafeLoggingFilter) for f in handler.filters) == 1
+
+        child_logger.info(
+            "Health probe note from child.user@example.de tel +49 30 12345678 "
+            "Matrikelnummer 1234567 IBAN DE89 3704 0044 0532 0130 00"
+        )
+    finally:
+        studyreg_logger.removeHandler(handler)
+        studyreg_logger.setLevel(old_level)
+
+    output = stream.getvalue()
+    assert "child.user@example.de" not in output
+    assert "+49 30 12345678" not in output
+    assert "1234567" not in output
+    assert "DE89 3704 0044 0532 0130 00" not in output
+    assert REDACTED_EMAIL in output
+    assert REDACTED_PHONE in output
+    assert REDACTED_STUDENT_ID in output
+    assert REDACTED_IBAN in output
+
+
+def test_logging_filter_sanitizes_stack_info_and_handles_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """record.stack_info is sanitized via the log pipeline and never leaks on failure."""
+    from studyreg.security import logging as sec_logging
+
+    logger, stream = _make_captured_logger("studyreg.test.stack_info")
+    logger.info("Diagnostic event", stack_info=True)
+    assert "Stack (most recent call last):" in stream.getvalue()
+
+    log_filter = PIISafeLoggingFilter()
+    constructed = logging.LogRecord(
+        name="studyreg.test.stack_info",
+        level=logging.ERROR,
+        pathname="module.py",
+        lineno=10,
+        msg="Diagnostic failure",
+        args=(),
+        exc_info=None,
+        sinfo=(
+            'Stack (most recent call last):\n  File "C:\\Users\\demo\\secret.py", line 12\n'
+            "    student@example.de Authorization: Bearer tok-999 phone +49 30 12345678"
+        ),
+    )
+    assert log_filter.filter(constructed) is True
+    assert constructed.stack_info is not None
+    assert "student@example.de" not in constructed.stack_info
+    assert "tok-999" not in constructed.stack_info
+    assert "+49 30 12345678" not in constructed.stack_info
+    assert r"C:\Users\demo" not in constructed.stack_info
+    assert REDACTED_EMAIL in constructed.stack_info
+    assert "<redacted-credential>" in constructed.stack_info
+    assert REDACTED_PHONE in constructed.stack_info
+    assert "Stack (most recent call last):" in constructed.stack_info
+
+    monkeypatch.setattr(
+        sec_logging,
+        "sanitize_log_text",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("sensitive-stack-leak")),
+    )
+    failing_record = logging.LogRecord(
+        name="studyreg.test.stack_info",
+        level=logging.ERROR,
+        pathname="module.py",
+        lineno=10,
+        msg="Msg",
+        args=(),
+        exc_info=None,
+        sinfo="RAW_SENSITIVE_STACK_secret.person@example.de",
+    )
+    assert log_filter.filter(failing_record) is True
+    assert failing_record.stack_info == "[STACK_INFO_REDACTION_FAILED]"
+    assert "RAW_SENSITIVE_STACK" not in failing_record.stack_info
+    assert "secret.person@example.de" not in failing_record.stack_info
+
+
 def test_prepare_outbound_llm_request_protects_user_pii_and_preserves_evidence() -> None:
     """Outbound boundary scrubs user messages only, leaving original request & evidence intact."""
     system_prompt = (
@@ -247,6 +350,26 @@ def test_prepare_outbound_llm_request_protects_user_pii_and_preserves_evidence()
             prepare_outbound_llm_request(original_request, target_provider=non_external)
 
 
+@pytest.mark.parametrize("bad_target", [" MOCK ", "MOCK", "Local", "LOCAL", "", "   "])
+def test_prepare_outbound_llm_request_rejects_normalized_internal_or_blank_providers(
+    bad_target: str,
+) -> None:
+    """Case- and whitespace-normalized internal or blank targets are explicitly rejected."""
+    req = LLMGenerationRequest(messages=[LLMMessage(role="user", content="Hallo PO 2022?")])
+    with pytest.raises(ProviderConfigurationError):
+        prepare_outbound_llm_request(req, target_provider=bad_target)
+
+
+@pytest.mark.parametrize("raw_target", ["eu_api", " EU_API ", "Eu_Api"])
+def test_prepare_outbound_llm_request_normalizes_external_provider_identifier(
+    raw_target: str,
+) -> None:
+    """External target_provider values are trimmed and lowercased consistently."""
+    req = LLMGenerationRequest(messages=[LLMMessage(role="user", content="Hallo PO 2022?")])
+    outbound = prepare_outbound_llm_request(req, target_provider=raw_target)
+    assert outbound.target_provider == "eu_api"
+
+
 def test_prepare_outbound_llm_request_scrub_failure_does_not_leak_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -264,8 +387,17 @@ def test_prepare_outbound_llm_request_scrub_failure_does_not_leak_input(
     with pytest.raises(ProviderExecutionError) as exc_info:
         prepare_outbound_llm_request(req, target_provider="eu_api")
 
-    assert "confidential.user@example.de" not in str(exc_info.value)
-    assert "8877665" not in str(exc_info.value)
+    exc = exc_info.value
+    rendered_tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    assert exc.error_code == "OUTBOUND_SCRUB_ERROR"
+    assert exc.__cause__ is None
+    assert exc.__suppress_context__ is True
+    assert "Failed to scrub outbound user message before external provider handoff." in str(exc)
+    assert "confidential.user@example.de" not in str(exc)
+    assert "8877665" not in str(exc)
+    assert "confidential.user@example.de" not in rendered_tb
+    assert "8877665" not in rendered_tb
+    assert raw_question not in rendered_tb
 
 
 def test_provider_error_and_api_logger_scrub_pii_and_secrets(

@@ -49,11 +49,16 @@ def prepare_outbound_llm_request(
     Note: External LLM transmission clients are not wired in Phase 0; this helper
     establishes the explicit boundary transform for future external adapters.
     """
-    normalized_provider = target_provider.strip()
+    if not isinstance(target_provider, str):
+        raise ProviderConfigurationError(
+            "target_provider must be a string.",
+            error_code="INVALID_TARGET_PROVIDER",
+        )
+    normalized_provider = target_provider.strip().lower()
     if not normalized_provider:
         raise ProviderConfigurationError(
             "target_provider must not be empty.",
-            provider=target_provider,
+            provider=None,
             error_code="INVALID_TARGET_PROVIDER",
         )
     if normalized_provider in INTERNAL_ONLY_PROVIDERS:
@@ -70,12 +75,12 @@ def prepare_outbound_llm_request(
         if msg.role == "user":
             try:
                 scrubbed_content = scrub_pii(msg.content, custom_patterns=custom_patterns)
-            except Exception as exc:
+            except Exception:
                 raise ProviderExecutionError(
                     "Failed to scrub outbound user message before external provider handoff.",
                     provider=normalized_provider,
                     error_code="OUTBOUND_SCRUB_ERROR",
-                ) from exc
+                ) from None
             if scrubbed_content is None or not scrubbed_content.strip():
                 raise ProviderExecutionError(
                     "Outbound user message was empty after PII scrubbing.",

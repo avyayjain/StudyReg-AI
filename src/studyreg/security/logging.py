@@ -175,11 +175,23 @@ class PIISafeLoggingFilter(logging.Filter):
             except Exception:
                 record.__dict__[key] = "[LOG_FIELD_REDACTION_FAILED]"
 
+        if isinstance(record.stack_info, str):
+            try:
+                sanitized_stack = sanitize_log_text(record.stack_info)
+                record.stack_info = (
+                    sanitized_stack
+                    if sanitized_stack is not None
+                    else "[STACK_INFO_REDACTION_FAILED]"
+                )
+            except Exception:
+                record.stack_info = "[STACK_INFO_REDACTION_FAILED]"
+        elif record.stack_info is not None:
+            record.stack_info = "[STACK_INFO_REDACTION_FAILED]"
+
         return True
 
 
-def install_pii_safe_logging(target: logging.Logger | logging.Handler) -> PIISafeLoggingFilter:
-    """Attach a PIISafeLoggingFilter idempotently to a Logger or Handler."""
+def _add_filter_to_target(target: logging.Logger | logging.Handler) -> PIISafeLoggingFilter:
     for existing in target.filters:
         if isinstance(existing, PIISafeLoggingFilter):
             return existing
@@ -187,6 +199,31 @@ def install_pii_safe_logging(target: logging.Logger | logging.Handler) -> PIISaf
     log_filter = PIISafeLoggingFilter()
     target.addFilter(log_filter)
     return log_filter
+
+
+def install_pii_safe_logging(
+    target: logging.Logger | logging.Handler,
+    *,
+    include_ancestor_handlers: bool = True,
+) -> PIISafeLoggingFilter:
+    """Attach PIISafeLoggingFilter idempotently to a Handler or Logger propagation chain.
+
+    When `target` is a Logger and `include_ancestor_handlers` is True, the filter
+    is attached both to `target` and to every Handler along its active propagation
+    chain so records from descendant loggers are sanitized before handler output.
+    Handlers created or attached later outside this helper are not automatically
+    protected unless explicitly registered.
+    """
+    primary_filter = _add_filter_to_target(target)
+    if isinstance(target, logging.Logger) and include_ancestor_handlers:
+        current: logging.Logger | None = target
+        while current is not None:
+            for handler in current.handlers:
+                _add_filter_to_target(handler)
+            if not current.propagate:
+                break
+            current = current.parent
+    return primary_filter
 
 
 def get_pii_safe_logger(name: str) -> logging.Logger:
