@@ -68,6 +68,16 @@ def validate_table_structured_data(value: dict[str, Any]) -> dict[str, Any]:
 
 
 _URL_CREDENTIAL_PATTERN = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+_SENSITIVE_QUERY_PARAMS = {
+    "api_key",
+    "apikey",
+    "access_token",
+    "token",
+    "client_secret",
+    "secret",
+    "password",
+    "passwd",
+}
 _WINDOWS_PATH_PATTERN = re.compile(r"[A-Za-z]:\\[^\s\"']+")
 _POSIX_PATH_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])/(?:home|Users|var|etc|tmp|app|opt|data)/[^\s\"']*"
@@ -92,16 +102,45 @@ _SENSITIVE_METADATA_KEYS = frozenset(
 
 
 def sanitize_error_message(message: str | None, *, max_length: int = 500) -> str | None:
-    """Scrub URL credentials and full filesystem paths from persisted error messages."""
+    """Scrub URL credentials, sensitive query parameters, and filesystem paths."""
     if message is None:
         return None
+
     if not isinstance(message, str):
         raise ValueError("Error or event message must be a string or None.")
-    cleaned = _URL_CREDENTIAL_PATTERN.sub("://***:***@", message.strip())
+
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    def redact_url(match: re.Match[str]) -> str:
+        raw_url = match.group(0)
+        try:
+            parts = urlsplit(raw_url)
+            query = [
+                (key, "***" if key.lower() in _SENSITIVE_QUERY_PARAMS else value)
+                for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            ]
+            return urlunsplit(
+                (
+                    parts.scheme,
+                    parts.netloc,
+                    parts.path,
+                    urlencode(query),
+                    parts.fragment,
+                )
+            )
+        except ValueError:
+            return "<redacted-url>"
+
+    url_pattern = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+
+    cleaned = url_pattern.sub(redact_url, message.strip())
+    cleaned = _URL_CREDENTIAL_PATTERN.sub("://***:***@", cleaned)
     cleaned = _WINDOWS_PATH_PATTERN.sub("<redacted-path>", cleaned)
     cleaned = _POSIX_PATH_PATTERN.sub("<redacted-path>", cleaned)
+
     if len(cleaned) > max_length:
         cleaned = f"{cleaned[: max_length - 3]}..."
+
     return cleaned
 
 

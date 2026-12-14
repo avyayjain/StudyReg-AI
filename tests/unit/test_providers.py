@@ -260,3 +260,35 @@ def test_provider_exceptions_scrub_secrets_headers_urls_and_paths() -> None:
     assert "C:\\Users" not in msg
     assert "<redacted-credential>" in msg
     assert "<redacted-path>" in msg
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "api_key",
+        "access_token",
+        "token",
+        "client_secret",
+    ],
+)
+def test_provider_error_redacts_sensitive_url_query_parameters(parameter: str) -> None:
+    secret = "very-secret-value-123"
+    exc = ProviderError(
+        f"https://api.example.com/v1?{parameter}={secret}&region=eu",
+        provider="eu_api",
+    )
+
+    message = str(exc)
+
+    assert secret not in message
+    assert f"{parameter}=%2A%2A%2A" in message
+    assert "region=eu" in message
+
+
+def test_provider_error_redacts_url_encoded_sensitive_query_parameter() -> None:
+    secret = "encoded-secret-456"
+    exc = ProviderError(
+        f"https://api.example.com/v1?client%5Fsecret={secret}",
+        provider="eu_api",
+    )
+
+    assert secret not in str(exc)
