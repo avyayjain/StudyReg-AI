@@ -1,0 +1,104 @@
+# ==============================================================================
+# StudyReg AI — Storage-Conscious .gitignore
+# ==============================================================================
+# Keeps source code (src/, ui/), tests/, docs/, eval/, alembic/, and
+# .env.example tracked while excluding secrets, runtime data, OCR temp files,
+# generated page images, model weights, backups, logs, and build artifacts.
+# ==============================================================================
+
+# --- Virtual Environments -----------------------------------------------------
+.venv/
+venv/
+ENV/
+
+# --- Python Bytecode & Tool Caches --------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Build & Distribution Artifacts -------------------------------------------
+build/
+dist/
+*.egg-info/
+.eggs/
+*.whl
+
+# --- IDE & Editor Files -------------------------------------------------------
+# Ignore local IDE project files containing machine-specific SDK paths
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# --- Environment & Secrets ----------------------------------------------------
+.env
+.env.*
+!.env.example
+credentials/
+secrets/
+private_keys/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- Runtime Data, Local PDFs, OCR Temp & Generated Page Images ---------------
+# Track data/.gitkeep only; ignore all runtime uploads, OCR outputs, and PNGs
+data/*
+!data/.gitkeep
+*.pdf
+!tests/fixtures/*.pdf
+*.tif
+*.tiff
+ocr_tmp/
+/temp/
+/tmp/
+*.tmp
+*.temp
+
+# --- Local Model Weights, Vector Indexes & Caches (10 GB Budget Protection) ---
+# Anchor /models/ at repo root so src/studyreg/models/ stays tracked.
+/models/
+hf_cache/
+.cache/
+*.bin
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.faiss
+*.hnsw
+*.npy
+*.npz
+*.parquet
+*.pkl
+*.pickle
+
+# --- Generated Evaluation Artifacts (Preserve eval/ definitions & schemas) ----
+eval/outputs/
+eval/results/
+
+# --- Database Backups & Local Dumps -------------------------------------------
+backups/
+*.dump
+*.bak
+*.sql.gz
+backups/*.sql
+*.sqlite
+*.sqlite3
+*.db
+
+# --- Logs ---------------------------------------------------------------------
+logs/
+*.log
+
+# --- OS Artifacts -------------------------------------------------------------
+.DS_Store
+Thumbs.db
+Desktop.ini

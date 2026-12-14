@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=69.0,<80.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studyreg-ai"
+version = "0.1.0"
+description = "Modular bilingual RAG system for German and English university study and examination regulations."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "MIT" }
+authors = [
+    { name = "StudyReg AI Contributors" },
+]
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.5.0,<3.0.0",
+    "sqlalchemy>=2.0.35,<2.1.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "pgvector>=0.3.5,<1.0.0",
+    "alembic>=1.13.0,<2.0.0",
+    "httpx>=0.27.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "ruff>=0.6.0,<1.0.0",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["studyreg*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v --tb=short"
+markers = [
+    "unit: Fast tests without external database or model dependencies.",
+    "integration: Tests requiring PostgreSQL 15 + pgvector connectivity.",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+exclude = [
+    ".venv",
+    ".git",
+    "alembic/versions",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N"]
+ignore = []
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

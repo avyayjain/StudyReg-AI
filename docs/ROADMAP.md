@@ -1,0 +1,115 @@
+# StudyReg AI — Phased Development Roadmap
+
+**Document Status:** Draft v1.0  
+**Delivery Strategy:** Incremental, evaluation-gated delivery—ship a reliable, citation-verified MVP before introducing agentic orchestration and multimodal VLM enhancements.  
+
+---
+
+## 1. Roadmap Overview
+
+```mermaid
+flowchart LR
+    P0["Phase 0: Foundation & Golden Eval Set (Weeks 1-2)"] --> P1["Phase 1: MVP — Hybrid RAG & Multimodal Ingestion (Weeks 3-7)"]
+    P1 --> P2["Phase 2: Multi-Regulation Reasoning & LangGraph (Weeks 8-12)"]
+    P2 --> P3["Phase 3: VLM Diagrams, Bilingual UX & Enterprise Governance (Weeks 13-16)"]
+```
+
+---
+
+## 2. Phase 0 — Foundation, Infrastructure & Evaluation Harness (Weeks 1–2)
+
+**Objective:** Establish reproducible Dockerized infrastructure, PostgreSQL + `pgvector` schema, provider abstractions, and an annotated Golden Dataset before writing RAG prompts.
+
+### Key Deliverables
+1. **Project Skeleton & Docker Compose:**
+   - `db` (`pgvector:pg16`), `api` (FastAPI + Tesseract `deu+eng` + PyMuPDF + Docling), and `ui` (Streamlit) containers booting via single `docker compose up`.
+2. **Database Schema & Migrations:**
+   - Alembic migrations for `documents`, `chunks` (HNSW vector index + German `tsvector` GIN index), `ingestion_jobs`, `query_logs`, and `feedback`.
+3. **Provider Interfaces:**
+   - Abstract Python protocols for `EmbeddingProvider` and `LLMClient` (supporting EU-hosted API and local endpoint adapters) + PII scrubber utility.
+4. **Golden Evaluation Dataset v1:**
+   - Collect 3–5 publicly available German university *Studien- und Prüfungsordnungen* (including scanned annexes, *Studienverlaufsplan* tables, and diagrams).
+   - Curate **≥ 80 annotated Q&A pairs** tagged by category: `prose`, `table`, `ocr_scan`, `figure`, and `unanswerable` (out-of-scope).
+
+### Exit Criteria
+- `docker compose up` passes `/health` and `/ready` checks cleanly.
+- Alembic migrations apply idempotently on fresh PostgreSQL 16 + `pgvector`.
+- Golden Dataset v1 is versioned and automated evaluation script runs against mock/baseline outputs.
+
+---
+
+## 3. Phase 1 — MVP: Reliable Single-Regulation Hybrid RAG (Weeks 3–7)
+
+**Objective:** Deliver an end-to-end production-grade MVP capable of ingesting mixed/scanned German PDFs and answering student questions with deterministic, visually verifiable citations.
+
+### Scope & Requirement Mapping
+- **Ingestion (`FR-ING-01` to `FR-ING-06`, `FR-ING-08` to `FR-ING-10`):**
+  - Page-level classifier routing between PyMuPDF/Docling (native prose & tables) and Tesseract OCR (`deu+eng` at 300 DPI).
+  - Table-aware chunking (Markdown serialization + header repetition on split tables).
+  - Figure/diagram caption + OCR indexing + 150 DPI page PNG preview generation.
+  - Async job runner with ingestion quality diagnostics report.
+- **Retrieval & Grounding (`FR-RET-01` to `FR-RET-04`, `FR-GEN-01` to `FR-GEN-03`, `FR-CIT-01` to `FR-CIT-03`):**
+  - Program/version metadata scoping (`WHERE program_name = ... AND version_label = ...`).
+  - Hybrid dense (`pgvector`) + German lexical (`tsvector`) retrieval with Reciprocal Rank Fusion (RRF) and second-stage reranking.
+  - Neighbor/parent `§` chunk expansion.
+  - Pre- and post-generation abstention gates + deterministic `[C1]` citation verifier.
+- **UI & Security (`FR-UI-01` to `FR-UI-03`, `FR-ADM-01`, `NFR-*`):**
+  - Streamlit Chat UI with program/version selector, clickable citation inspector, verbatim quote drawer, rendered PDF page PNG viewer, persistent legal disclaimer, and feedback buttons.
+  - Token-protected Admin Upload & Diagnostics tab + PII scrubbing prior to log persistence.
+
+### Exit Criteria (MVP Release Gates)
+- Golden Dataset Benchmark passes: Faithfulness ≥ 95%, Citation Match ≥ 92%, Retrieval Recall@5 ≥ 88%, Safe Abstention ≥ 95%.
+- Mixed-PDF integration test (prose + multi-page table + diagram + 300 DPI German scan) passes end-to-end.
+- 0% fabricated/unmapped citation IDs.
+- p95 query latency ≤ 6.0s under 10 concurrent users.
+
+---
+
+## 4. Phase 2 — Multi-Regulation Reasoning, LangChain & LangGraph (Weeks 8–12)
+
+**Objective:** Upgrade from single-document lookup to multi-document regulatory reasoning (*Rahmenprüfungsordnung + Fachprüfungsordnung + Änderungssatzungen*) using **LangChain** and **LangGraph**, plus operational observability.
+
+### Scope & Requirement Mapping
+- **LangGraph Agentic Orchestrator (`FR-RET-05`, `FR-RET-06`):**
+  - Replace the linear MVP orchestrator with a stateful `StateGraph`:
+    - *Intent & Version Classifier:* Detects ambiguous PO versions or multi-program questions and asks clarifying questions if needed.
+    - *Cross-Reference Hopper:* Parses `§ X Abs. Y` / `Anlage Z` / `APO` pointers inside retrieved chunks and performs bounded secondary retrieval hops.
+    - *Amendment Precedence Node:* Evaluates *Änderungssatzungen* and *Übergangsbestimmungen* by `effective_date` so newer amendments override superseded base clauses.
+- **Visual & Worker Scalability (`FR-CIT-04`, `NFR-SCAL-01`):**
+  - Store normalized bounding-box coordinates (`bbox`) during Docling/PyMuPDF/Tesseract extraction to draw highlighted overlays on cited PDF page previews.
+  - Split async ingestion into a dedicated Docker `worker` container sharing the `api` codebase so heavy Docling/OCR runs never affect online query latency.
+- **Admin Telemetry & Continuous Eval (`FR-ADM-02`):**
+  - Add evaluation & feedback analytics dashboard (latency percentiles, abstention trends, downvoted queries, Golden Dataset CI regression tracking).
+
+### Exit Criteria
+- Multi-hop cross-reference test suite (25+ queries spanning APO + FPO + *Änderungssatzung*) achieves ≥ 90% answer accuracy and ≥ 94% citation precision.
+- Bounding-box highlight rendering verified across native prose, table, and OCR citations.
+- Golden Dataset regression suite integrated into CI/CD on every prompt or chunker change.
+
+---
+
+## 5. Phase 3 — Multimodal VLM Diagrams, Bilingual UX & Enterprise Auth (Weeks 13–16)
+
+**Objective:** Close remaining multimodal and institutional gaps for full university-wide rollout.
+
+### Scope & Requirement Mapping
+- **Semantic Diagram/Flowchart Enrichment (`FR-ING-07`):**
+  - Integrate an optional Vision-Language Model (VLM) pass during ingestion for detected non-table figures/flowcharts (e.g., thesis approval workflows, module prerequisite graphs) to generate structured node/edge descriptions reviewed in the Admin UI.
+- **Full Bilingual DE/EN Support (`FR-GEN-04`):**
+  - Bilingual UI toggle (German / English), domain-specific German-English academic glossary normalization (*Regelstudienzeit*, *Freiversuch*, *Prüfungsanspruch*), and side-by-side English explanation + original German citation excerpt.
+- **University Identity & Governance:**
+  - Replace static admin token with University OIDC / Shibboleth SSO and RBAC (Student, Advisor, Admin).
+  - Support self-hosted open-weight LLM deployment blueprint (vLLM / Ollama on university GPU nodes) for zero-external-egress compliance.
+
+### Exit Criteria
+- VLM diagram benchmark (15 flowchart/graph questions) achieves ≥ 88% accuracy.
+- English-to-German cross-lingual evaluation slice achieves ≥ 90% faithfulness with original German citations preserved.
+- Security audit & GDPR Data Protection Impact Assessment (DPIA) documentation completed for institutional sign-off.
+
+---
+
+## 6. Risk-Driven Prioritization Summary
+
+1. **Why Ingestion Quality (OCR + Tables + Page Previews) is in Phase 1:** Even the smartest LangGraph agent fails if *Studienverlaufspläne* are scrambled or scanned *Anlagen* are blank. Data fidelity comes first.
+2. **Why LangGraph Waits Until Phase 2:** Single-regulation MVP queries rarely need cyclic state machines; validating hybrid pgvector retrieval and strict citation verification first prevents debugging framework complexity and retrieval errors simultaneously.
+3. **Why VLM Diagram Parsing Waits Until Phase 3:** Rendering the PDF page PNG in Phase 1 + indexing figure captions/OCR gives students immediate visual ground truth at zero VLM cost/latency risk, reserving VLM flowchart parsing for Phase 3 polish.

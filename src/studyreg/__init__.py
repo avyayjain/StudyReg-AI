@@ -1,0 +1,1 @@
+"""StudyReg AI core package."""
