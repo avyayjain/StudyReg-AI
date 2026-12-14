@@ -1,0 +1,131 @@
+"""Validation helpers for storage keys, checksums, and controlled model fields."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+DRIVE_PREFIX_PATTERN = re.compile(r"^[A-Za-z]:")
+
+
+def validate_storage_key(value: str) -> str:
+    """Validate that a document storage key is a safe relative POSIX-style path.
+
+    Rejects empty strings, leading/trailing whitespace, control characters,
+    backslashes, drive prefixes, absolute paths, empty segments, and `.` / `..`
+    traversal components without performing filesystem resolution.
+    """
+    if not isinstance(value, str):
+        raise ValueError("storage_key must be a string.")
+    if not value or value != value.strip():
+        raise ValueError("storage_key must be non-empty without leading or trailing whitespace.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("storage_key must not contain control characters.")
+    if "\\" in value:
+        raise ValueError("storage_key must use forward slashes only (backslashes are forbidden).")
+    if value.startswith("/"):
+        raise ValueError("storage_key must be a relative path, not absolute.")
+    if DRIVE_PREFIX_PATTERN.match(value):
+        raise ValueError("storage_key must not include a Windows drive prefix.")
+    if value.endswith("/"):
+        raise ValueError("storage_key must point to a file, not end with '/'.")
+
+    segments = value.split("/")
+    for segment in segments:
+        if not segment:
+            raise ValueError("storage_key must not contain empty path segments ('//').")
+        if segment in {".", ".."}:
+            raise ValueError("storage_key must not contain '.' or '..' traversal segments.")
+
+    return value
+
+
+def validate_sha256_checksum(value: str) -> str:
+    """Normalize and validate a 64-character hexadecimal SHA-256 checksum."""
+    if not isinstance(value, str):
+        raise ValueError("sha256_checksum must be a string.")
+    normalized = value.strip().lower()
+    if not SHA256_PATTERN.match(normalized):
+        raise ValueError("sha256_checksum must be exactly 64 hexadecimal characters.")
+    return normalized
+
+
+def validate_table_structured_data(value: dict[str, Any]) -> dict[str, Any]:
+    """Validate JSONB structured table payload without assuming a header row."""
+    if not isinstance(value, dict):
+        raise ValueError("structured_data must be a JSON object.")
+    rows = value.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError("structured_data must contain a 'rows' list.")
+    headers = value.get("headers")
+    if headers is not None and not isinstance(headers, list):
+        raise ValueError("structured_data 'headers' must be a list or null.")
+    merged_cells = value.get("merged_cells")
+    if merged_cells is not None and not isinstance(merged_cells, list):
+        raise ValueError("structured_data 'merged_cells' must be a list or null.")
+    return value
+
+
+_URL_CREDENTIAL_PATTERN = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+_WINDOWS_PATH_PATTERN = re.compile(r"[A-Za-z]:\\[^\s\"']+")
+_POSIX_PATH_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])/(?:home|Users|var|etc|tmp|app|opt|data)/[^\s\"']*"
+)
+_SENSITIVE_METADATA_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "secret_key",
+        "token",
+        "api_key",
+        "database_url",
+        "migration_url",
+        "file_path",
+        "full_path",
+        "email",
+        "student_id",
+        "matrikelnummer",
+    }
+)
+
+
+def sanitize_error_message(message: str | None, *, max_length: int = 500) -> str | None:
+    """Scrub URL credentials and full filesystem paths from persisted error messages."""
+    if message is None:
+        return None
+    if not isinstance(message, str):
+        raise ValueError("Error or event message must be a string or None.")
+    cleaned = _URL_CREDENTIAL_PATTERN.sub("://***:***@", message.strip())
+    cleaned = _WINDOWS_PATH_PATTERN.sub("<redacted-path>", cleaned)
+    cleaned = _POSIX_PATH_PATTERN.sub("<redacted-path>", cleaned)
+    if len(cleaned) > max_length:
+        cleaned = f"{cleaned[: max_length - 3]}..."
+    return cleaned
+
+
+def sanitize_event_metadata(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Recursively redact sensitive keys and filesystem paths in event JSONB metadata."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("IngestionEvent metadata must be a JSON object or None.")
+
+    def _clean(item: Any) -> Any:
+        if isinstance(item, dict):
+            result: dict[str, Any] = {}
+            for key, val in item.items():
+                key_str = str(key)
+                if key_str.lower() in _SENSITIVE_METADATA_KEYS:
+                    result[key_str] = "***"
+                else:
+                    result[key_str] = _clean(val)
+            return result
+        if isinstance(item, list):
+            return [_clean(elem) for elem in item]
+        if isinstance(item, str):
+            return sanitize_error_message(item, max_length=1000)
+        return item
+
+    return _clean(value)
