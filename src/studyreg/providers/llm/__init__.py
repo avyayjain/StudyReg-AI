@@ -1,1 +1,11 @@
-"""Local LLM provider interfaces and implementations."""
+"""LLM client interfaces and test implementations."""
+
+from __future__ import annotations
+
+from studyreg.providers.llm.base import LLMClient
+from studyreg.providers.llm.mock import MockLLMClient
+
+__all__ = [
+    "LLMClient",
+    "MockLLMClient",
+]

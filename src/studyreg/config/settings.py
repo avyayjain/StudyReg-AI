@@ -75,11 +75,11 @@ class Settings(BaseSettings):
     MIGRATION_PASS: SecretStr
 
     # --- AI Providers ---------------------------------------------------------
-    EMBEDDING_PROVIDER: str = Field(default="local", min_length=1)
+    EMBEDDING_PROVIDER: Literal["mock", "eu_api", "local"] = "local"
     EMBEDDING_MODEL: str = Field(default="intfloat/multilingual-e5-small", min_length=1)
     EMBEDDING_DIMENSIONS: int = Field(default=384, gt=0)
 
-    LLM_PROVIDER: str = Field(default="local", min_length=1)
+    LLM_PROVIDER: Literal["mock", "eu_api", "local"] = "local"
     LLM_MODEL: str = Field(default="local-cpu-placeholder", min_length=1)
 
     # --- Storage Paths --------------------------------------------------------
@@ -91,9 +91,9 @@ class Settings(BaseSettings):
     MAX_WORKERS: int = Field(default=2, gt=0)
     CPU_THREAD_LIMIT: int = Field(default=4, gt=0)
 
-    @field_validator("APP_ENV", mode="before")
+    @field_validator("APP_ENV", "EMBEDDING_PROVIDER", "LLM_PROVIDER", mode="before")
     @classmethod
-    def _normalize_app_env(cls, value: object) -> object:
+    def _normalize_enum_strings(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
         return value
