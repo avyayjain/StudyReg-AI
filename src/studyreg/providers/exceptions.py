@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from studyreg.models.validators import sanitize_error_message
+from studyreg.security.pii import scrub_pii
 
 _BEARER_OR_HEADER_PATTERN = re.compile(
     r"(?i)(?:(?:authorization|x-api-key|api-key)\s*:\s*(?:bearer\s+)?[^\s,;]+|bearer\s+\S+)"
@@ -12,8 +13,13 @@ _BEARER_OR_HEADER_PATTERN = re.compile(
 
 
 def _scrub_provider_message(message: str) -> str:
-    cleaned = sanitize_error_message(message, max_length=500) or "Provider error."
-    return _BEARER_OR_HEADER_PATTERN.sub("<redacted-credential>", cleaned)
+    try:
+        cleaned = sanitize_error_message(message, max_length=500) or "Provider error."
+        cleaned = _BEARER_OR_HEADER_PATTERN.sub("<redacted-credential>", cleaned)
+        scrubbed = scrub_pii(cleaned)
+        return scrubbed or "Provider error."
+    except Exception:
+        return "Provider error."
 
 
 class ProviderError(Exception):

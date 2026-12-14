@@ -117,7 +117,20 @@ def is_valid_iban(candidate: str) -> bool:
 
 def _replace_iban(match: re.Match[str]) -> str:
     candidate = match.group(0)
-    return REDACTED_IBAN if is_valid_iban(candidate) else candidate
+    if is_valid_iban(candidate):
+        return REDACTED_IBAN
+
+    # Prevent greedy candidate matching from swallowing trailing words after a valid IBAN.
+    prefix = candidate
+    suffix = ""
+    while " " in prefix:
+        head, tail = prefix.rsplit(" ", 1)
+        suffix = f" {tail}{suffix}"
+        prefix = head
+        if is_valid_iban(prefix):
+            return f"{REDACTED_IBAN}{suffix}"
+
+    return candidate
 
 
 def _replace_phone(match: re.Match[str]) -> str:

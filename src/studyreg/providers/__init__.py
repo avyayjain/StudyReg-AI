@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from studyreg.providers.boundary import (
+    INTERNAL_ONLY_PROVIDERS,
+    OutboundLLMRequest,
+    prepare_outbound_llm_request,
+)
 from studyreg.providers.embeddings import (
     BaseEmbeddingProvider,
     EmbeddingProvider,
@@ -33,12 +38,14 @@ __all__ = [
     "EmbeddingProvider",
     "EmbeddingQueryResult",
     "EmbeddingValidationError",
+    "INTERNAL_ONLY_PROVIDERS",
     "LLMClient",
     "LLMGenerationRequest",
     "LLMGenerationResponse",
     "LLMMessage",
     "MockEmbeddingProvider",
     "MockLLMClient",
+    "OutboundLLMRequest",
     "ProviderConfigurationError",
     "ProviderError",
     "ProviderExecutionError",
@@ -46,6 +53,7 @@ __all__ = [
     "TokenUsage",
     "create_embedding_provider",
     "create_llm_client",
+    "prepare_outbound_llm_request",
     "validate_embedding_batch",
     "validate_embedding_vector",
 ]

@@ -19,6 +19,7 @@ from studyreg.db import (
     dispose_engine,
     get_engine,
 )
+from studyreg.security.logging import install_pii_safe_logging
 
 logger = logging.getLogger("studyreg.api")
 
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application without import-time DB connections."""
     cfg = settings if settings is not None else get_settings()
     using_default_settings = settings is None
+    install_pii_safe_logging(logger)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
