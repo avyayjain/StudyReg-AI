@@ -1,0 +1,96 @@
+"""FastAPI application factory, lifespan management, and safe error handlers."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from studyreg.api.routes import health_router
+from studyreg.config import Settings, get_settings
+from studyreg.db import (
+    create_db_engine,
+    create_session_factory,
+    dispose_engine,
+    get_engine,
+)
+
+logger = logging.getLogger("studyreg.api")
+
+_SAFE_HTTP_ERROR_MESSAGES: dict[int, str] = {
+    status.HTTP_404_NOT_FOUND: "Not Found",
+    status.HTTP_405_METHOD_NOT_ALLOWED: "Method Not Allowed",
+}
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build and configure the FastAPI application without import-time DB connections."""
+    cfg = settings if settings is not None else get_settings()
+    using_default_settings = settings is None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = cfg
+        engine = get_engine() if using_default_settings else create_db_engine(cfg)
+        app.state.db_engine = engine
+        app.state.session_factory = create_session_factory(engine)
+        try:
+            yield
+        finally:
+            engine.dispose()
+            if using_default_settings:
+                dispose_engine()
+
+    docs_enabled = cfg.APP_ENV != "production"
+    app = FastAPI(
+        title=cfg.APP_NAME,
+        version="0.1.0",
+        debug=False,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+        lifespan=lifespan,
+    )
+    app.state.settings = cfg
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(
+        _request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        safe_detail = _SAFE_HTTP_ERROR_MESSAGES.get(exc.status_code, "Request failed.")
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": safe_detail},
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exception_handler(
+        _request: Request,
+        _exc: RequestValidationError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": "Request validation failed."},
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(
+        _request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        # Log exception type only; never expose stack traces, SQL, or credentials.
+        logger.error("Unhandled application error: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error."},
+        )
+
+    app.include_router(health_router)
+    return app
