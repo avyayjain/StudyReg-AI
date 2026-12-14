@@ -85,6 +85,41 @@ def test_valid_and_invalid_ibans() -> None:
     )
 
 
+def test_iban_rejects_unsupported_country_even_with_valid_checksum() -> None:
+    """Unsupported country codes are rejected even when ASCII structure and MOD-97 pass."""
+    unsupported = "ZZ12 3456 7890 1234 5678"
+    assert is_valid_iban(unsupported) is False
+    assert scrub_pii(f"Reference: {unsupported}.") == f"Reference: {unsupported}."
+
+    # Synthetic candidate: ZZ (unsupported), valid ASCII syntax, length 20, MOD-97 == 1.
+    checksum_valid_unsupported = "ZZ59 1234 5678 9012 3456"
+    compact = checksum_valid_unsupported.replace(" ", "")
+    rearranged = compact[4:] + compact[:4]
+    mod97_value = int("".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in rearranged))
+    assert mod97_value % 97 == 1
+    assert is_valid_iban(checksum_valid_unsupported) is False
+    assert scrub_pii(f"Code {checksum_valid_unsupported}") == f"Code {checksum_valid_unsupported}"
+
+
+@pytest.mark.parametrize(
+    "unicode_candidate",
+    [
+        "D\u041589 3704 0044 0532 0130 00",  # Cyrillic E lookalike in country code
+        "DE89 3704 0044 0532 0130 \uff10\uff10",  # Fullwidth digits
+        "DE\u0668\u0669370400440532013000",  # Arabic-Indic digits
+        "DE89 3704 0044 0532 0130 \u00c40",  # Non-ASCII Latin letter
+    ],
+)
+def test_iban_rejects_unicode_lookalikes_and_non_ascii_without_error(
+    unicode_candidate: str,
+) -> None:
+    """Unicode lookalikes and non-ASCII characters return False without raising."""
+    assert is_valid_iban(unicode_candidate) is False
+    scrubbed = scrub_pii(f"Ref: {unicode_candidate}")
+    assert scrubbed is not None
+    assert REDACTED_IBAN not in scrubbed
+
+
 @pytest.mark.parametrize(
     "raw,expected",
     [
