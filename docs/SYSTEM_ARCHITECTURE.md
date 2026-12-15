@@ -1,39 +1,74 @@
-# StudyReg AI — System Architecture
+# StudyReg AI — System Architecture & Backend Blueprint
 
-- **Document Status:** Draft v1.1 (Frontend Aligned)
-- **Architecture Style:** Standalone React SPA (`TypeScript` + `Vite` + `Tailwind CSS`) + FastAPI Modular Monolith Backend + Hybrid PostgreSQL/pgvector Store
-
----
-
-## 1. Architectural Philosophy
-
-StudyReg AI is engineered around three core principles:
-
-1. **Multimodal, Page-Aware Ingestion:** A German *Prüfungsordnung* cannot be treated as flat text. Every PDF page is dynamically inspected and routed across native layout extraction, structured table serialization, diagram/figure indexing, or German-tuned OCR.
-2. **Traceability-First RAG:** Every stored chunk carries immutable provenance (`document_id`, `version_label`, `page_start`, `page_end`, `section_hierarchy`, `extraction_method`, `verbatim_text`, and page image reference). Generation uses strict structured citation tags verified deterministically before reaching the student.
-3. **Pragmatic Evolution (Deterministic MVP → Agentic Phase 2):** In Phase 1 (MVP), the online query pipeline is a transparent, deterministic Python service (`Query → Hybrid Retrieval → Rerank → Grounded Synthesis → Citation Verifier`). In Phase 2, **LangChain** and **LangGraph** are introduced cleanly at the orchestration layer to handle multi-hop cross-references (`§ X i.V.m. § Y`), amendment precedence (*Änderungssatzungen*), and conditional query routing without rewriting ingestion or storage.
+- **Document Status:** Draft v1.2 (Phase 1 Backend Architecture Design)
+- **Architecture Style:** Standalone React SPA (`TypeScript` + `Vite` + `Tailwind CSS`) + FastAPI Modular Monolith Backend + PostgreSQL 15 / `pgvector` 1.0.0 Store
 
 ---
 
-## 2. High-Level System Architecture
+## 1. Architectural Philosophy & Development Environment Constraints
 
-### 2.1 Layered Component & Data Flow Architecture (MVP + Phase 2 Extension Point)
+StudyReg AI is engineered around four non-negotiable constraints:
+
+1. **Multimodal, Page-Aware Ingestion:** A German *Prüfungsordnung* cannot be treated as flat text. Every PDF page is individually inspected and routed across native layout extraction, structured table serialization, diagram/figure indexing, or German/English OCR.
+2. **Traceability-First RAG:** Every stored chunk carries immutable provenance (`source_document_id`, `page_start`, `page_end`, `section_id`, `chunk_index`) linked back via `chunk_elements` to verbatim `paragraphs` and `document_tables` rows. Generation binds citations to ephemeral context IDs (`[C1]..[Cn]`) verified deterministically before delivery.
+3. **Pragmatic Modular Monolith (No Premature Distribution):** FastAPI hosts API routing, orchestration, ingestion triggers, and retrieval in a modular monolith (`src/studyreg/`). Microservices, Redis, Celery, Kubernetes, and external vector databases are explicitly excluded under our CPU-first workstation constraints (Windows 11, Python 3.11, 16 GB RAM, NVIDIA MX330 2 GB VRAM, 10 GB storage budget).
+4. **Honest Phase Separation:** Only Phase 0 foundation modules are currently implemented; Phase 1 ingestion, retrieval, and domain REST endpoints are designed here as implementation blueprints and are **not** yet active.
+
+---
+
+## 2. Current Implementation Inventory vs. Phase 1 Planned Components
+
+Inspecting `src/studyreg/` directly establishes the exact starting baseline:
+
+| Layer / Module | Current State in `src/studyreg/` | Implementation Status | Planned in Phase 1 |
+| :--- | :--- | :--- | :--- |
+| **Config** | `config/settings.py` (`Settings`, `get_settings()`, strict validation) | **Implemented** | Add CORS origins, upload size limits, and admin auth settings |
+| **Database Core** | `db/base.py`, `db/session.py`, `db/health.py`, Alembic `fc5fc3b6f6dc` | **Implemented** | Add Phase 1 migration for FTS (`tsvector` + GIN), HNSW index, `query_logs`, `feedback` |
+| **ORM Models** | 12 models (`regulations`, `regulation_versions`, `source_documents`, `document_pages`, `sections`, `paragraphs`, `document_tables`, `chunks`, `chunk_elements`, `chunk_embeddings`, `ingestion_jobs`, `ingestion_events`) | **Implemented** | Add `QueryLog` and `AnswerFeedback` ORM models; retain existing 12 tables intact |
+| **Providers & Boundaries** | `providers/` contracts (`EmbeddingProvider`, `LLMClient`), mocks, `factory.py`, `exceptions.py`, `boundary.py` (`OutboundLLMRequest`) | **Implemented (Mocks & Contracts)** | Implement `LocalE5EmbeddingProvider`, `LocalLLMClient`, and/or `EUAPILLMClient` |
+| **Security** | `security/pii.py` (`scrub_pii`, `is_valid_iban`), `security/logging.py` (`PIISafeLoggingFilter`), `models/validators.py` | **Implemented** | Admin token/RBAC dependency, PDF upload validator, lightweight rate limiter, deduplicate regex helpers |
+| **API & Schemas** | `api/main.py`, `api/routes/health.py` (`/health/live`, `/health/ready`), `schemas/health.py` | **Implemented (Health Only)** | Domain routes & Pydantic schemas (see [API_DESIGN.md](./API_DESIGN.md)) |
+| **Repositories** | *Does not exist yet* | **Missing** | Build `src/studyreg/repositories/` for all persistence & vector/FTS queries |
+| **Services** | `services/__init__.py` (empty) | **Empty Placeholder** | Build regulation, ingestion orchestration, RAG QA, evidence, and feedback services |
+| **Ingestion** | `ingestion/__init__.py` (empty) | **Empty Placeholder** | Build 12-stage PDF ingestion & rendering pipeline (see [INGESTION_DESIGN.md](./INGESTION_DESIGN.md)) |
+| **Retrieval** | `retrieval/__init__.py` (empty) | **Empty Placeholder** | Build bilingual FTS + pgvector hybrid search, fusion, verification, abstention (see [RAG_PIPELINE_DESIGN.md](./RAG_PIPELINE_DESIGN.md)) |
+
+### Identified Architectural Gaps & Cleanup Targets
+
+1. **Missing Telemetry & Feedback Tables:** Earlier product docs referenced `query_logs` and `feedback`, which do not exist in the 12-table Phase 0 schema. Phase 1 must add them via an explicit Alembic migration.
+2. **Deferred Search Indexes:** `chunks` currently has no `tsv` (`TSVECTOR`) column or GIN index, and `chunk_embeddings` has `Vector(384)` without an HNSW index (intentionally deferred until Phase 1). Multilingual German/English support requires language-aware text search configuration rather than German-only stemming.
+3. **No Page Preview Storage Path Field:** `document_pages` lacks a dedicated column for rendered PNG keys; deterministic relative keys (`pages/{source_document_id}/page_{n:04d}.png` validated by `validate_storage_key`) or metadata entries in `document_pages.extraction_metadata` are needed alongside a controlled backend file-serving endpoint.
+4. **Diagram/Figure Representation:** No separate `figures` ORM table exists; extracted figure captions/OCR can be persisted in `paragraphs` + `chunks` with structured `metadata` markers alongside page PNGs.
+5. **Duplicated Sanitization Utilities:** `_BEARER_OR_HEADER_PATTERN` is duplicated in `providers/exceptions.py` and `security/logging.py`, and `sanitize_error_message` lives inside `models/validators.py`. Phase 1 cleanup should centralize text/secret sanitization under `studyreg.security` and keep re-exports in `models/validators.py`.
+6. **Authentication & CORS:** FastAPI currently has no authentication dependency, CORS middleware, or query rate limiter.
+
+---
+
+## 3. High-Level System Architecture & Layered Dependencies
+
+### 3.1 Layered Topology
 
 ```text
 React + TypeScript + Vite + Tailwind CSS
    │
-   │ HTTPS / REST API (planned Phase 1+ contracts)
+   │ HTTPS / REST API (planned Phase 1+ contracts; only /health/* exists in Phase 0)
    ▼
-FastAPI backend (modular monolith; Phase 0 exposes /health/live, /health/ready)
+1. API Routes (thin FastAPI routers, HTTP status/headers, Depends injection)
    │
    ▼
-Application services (orchestration, auth guards, PII boundary, citation verification)
+2. API Request / Response Schemas (Pydantic v2 contracts)
    │
    ▼
-Providers / retrieval / ingestion (PyMuPDF, Docling, Tesseract, Embeddings, LLMClient)
-   │
-   ▼
-PostgreSQL 15 + pgvector (relational metadata, chunks, vectors, FTS, job state)
+3. Application Services (transaction ownership, use-case workflows, auth checks)
+   ├──► 4. Domain Logic (version precedence rules, legal bounds, citation mapping helpers)
+   ├──► 8. Ingestion Pipeline (page classify, PyMuPDF/Docling/Tesseract, chunking)
+   └──► 9. Retrieval & RAG Pipeline (hybrid FTS + pgvector, RRF, verification, abstention)
+           ├──► 5. Database Repositories (SQLAlchemy 2.x queries, no commit ownership)
+           │       └──► 6. ORM Models (12+ tables in schema `studyreg`)
+           └──► 7. Provider Adapters (`EmbeddingProvider`, `LLMClient` via factory)
+
+Cross-cutting across layers 1, 3, 7, 8, 9:
+10. Security & Observability (`Settings`, `PIISafeLoggingFilter`, `scrub_pii`, `OutboundLLMRequest`)
 ```
 
 ```mermaid
@@ -43,196 +78,107 @@ flowchart LR
     end
 
     subgraph API["Backend API Layer (FastAPI Modular Monolith)"]
-        GW["API Router & Centralized Auth Guard"]
+        GW["API Router & Centralized Auth/Rate Guard"]
         ING_API["Planned Admin Ingestion Endpoints"]
         QRY_API["Planned Query & Citation Endpoints"]
-        PII["PII Scrubber & Input Validator"]
-        ORCH["RAG Orchestrator (MVP: Deterministic / P2: LangGraph)"]
-        VER["Citation Verifier & Abstention Gate"]
+        SEC["Security Layer (scrub_pii, PIISafeLoggingFilter, Outbound Boundary)"]
+        SVC["Application Services (Explicit Transaction Boundaries)"]
+        RAG["Retrieval & RAG Pipeline (MVP: Deterministic / P2: LangGraph)"]
     end
 
-    subgraph Ingestion["Offline Ingestion Pipeline (Background Worker)"]
+    subgraph Ingestion["Async Ingestion Pipeline (Worker / Background Loop)"]
         ROUTER["Page Classifier (PyMuPDF Inspector)"]
         DOCLING["Layout & Table Extractor (Docling)"]
         OCR["Image Preprocessor + Tesseract OCR (deu+eng)"]
-        FIG["Diagram / Figure Region Indexer"]
-        CHUNK["Legal- & Table-Aware Chunker"]
+        CHUNK["Section/Paragraph/Table Chunker"]
         RENDER["Page Image Renderer (PNG Previews)"]
     end
 
-    subgraph Storage["Persistence Layer"]
-        PG[("PostgreSQL 15 + pgvector (Chunks, Embeddings, tsvector, Jobs, Telemetry)")]
-        FS[("Backend File Storage (Original PDFs & Rendered Page PNGs)")]
+    subgraph Persistence["Repositories, ORM & Storage"]
+        REPO["Database Repositories (SQLAlchemy 2.x)"]
+        PG[("PostgreSQL 15 + pgvector 1.0.0 (Schema: studyreg)")]
+        FS[("Local Storage (Original PDFs & Page PNGs)")]
     end
 
-    subgraph External["Model Services"]
-        EMB["Embedding Model API / Local Endpoint"]
-        LLM["LLM API (EU-Hosted or Self-Hosted)"]
+    subgraph Providers["Provider Adapters (via factory.py)"]
+        EMB["EmbeddingProvider (Local E5 / EU API / Mock)"]
+        LLM["LLMClient (Local Runtime / EU API / Mock)"]
     end
 
     UI -->|"HTTPS / REST"| GW
     GW --> ING_API
     GW --> QRY_API
-    ING_API -->|"Queue Job + Save PDF"| PG
-    ING_API --> FS
-    ING_API -->|"Trigger Async"| ROUTER
-
-    ROUTER -->|"Native Text / Tables"| DOCLING
-    ROUTER -->|"Scanned / Low-Text Page"| OCR
-    ROUTER -->|"Embedded Diagrams"| FIG
+    ING_API --> SVC
+    QRY_API --> SVC
+    SVC --> SEC
+    SVC --> REPO
+    SVC -->|"Trigger Job"| ROUTER
+    ROUTER --> DOCLING
+    ROUTER --> OCR
     ROUTER --> RENDER
     RENDER --> FS
-
     DOCLING --> CHUNK
     OCR --> CHUNK
-    FIG --> CHUNK
-    CHUNK -->|"Batch Embed"| EMB
-    CHUNK -->|"Store Chunks + Metadata + Vectors"| PG
-
-    QRY_API --> PII
-    PII --> ORCH
-    ORCH -->|"Embed Query"| EMB
-    ORCH <-->|"Hybrid Search: pgvector + tsvector"| PG
-    ORCH -->|"Grounded Prompt"| LLM
-    LLM --> VER
-    VER -->|"Verified Answer + Citations"| QRY_API
-    UI -->|"Fetch Page Preview PNG"| GW
-    GW --> FS
+    CHUNK --> EMB
+    CHUNK --> REPO
+    SVC --> RAG
+    RAG --> EMB
+    RAG <-->|"Hybrid Search: pgvector + tsvector"| REPO
+    RAG -->|"PII-Scrubbed Outbound Request"| LLM
+    REPO --> PG
 ```
+
+### 3.2 Backend Layer Responsibilities & Dependency Rules
+
+Strict **unidirectional dependencies** prevent circular imports (`API → Services → Domain / Pipelines → Repositories → ORM Models`; cross-cutting `Config`, `Security`, and `Providers` do not import `API`, `Services`, or `Repositories`):
+
+| Layer | Responsibility | Forbidden Responsibilities |
+| :--- | :--- | :--- |
+| **1. API Routes** (`api/routes/`) | Parse path/query/body via Pydantic schemas, invoke FastAPI dependencies (`get_db_session`, auth, rate limit), call one application service, return HTTP status/response. | No raw SQL, no `session.commit()`, no chunking/LLM logic, no filesystem path handling. |
+| **2. API Schemas** (`schemas/`) | Strict Pydantic v2 validation for HTTP inputs/outputs cleanly decoupled from ORM column internals. | No database access, no business orchestration. |
+| **3. Application Services** (`services/`) | Own unit-of-work transaction boundaries (`session.commit()` / rollback), coordinate repositories, ingestion, retrieval, and authorization invariants. | No HTTP `Request`/`Response` objects, no raw FastAPI exceptions leaked with internals. |
+| **4. Domain Logic** (`domain/` or pure modules inside services) | Pure Python invariants: German/English section path formatting, regulation version active checks, citation `[Cx]` extraction & verification, abstention rules. | No SQLAlchemy `Session`, no network/file I/O. |
+| **5. Database Repositories** (`repositories/`) | Encapsulate all SQLAlchemy 2.x `select()`, `insert()`, `update()`, pgvector distance queries, and PostgreSQL `tsvector` queries; call `session.flush()` when IDs are needed. | Must **never** call `session.commit()`, `session.rollback()`, or instantiate engines. |
+| **6. ORM Models** (`models/`) | Table schema mapping, DB constraints, composite same-document FKs, field-level invariant validators in schema `studyreg`. | No service workflows, no API/provider dependencies. |
+| **7. Provider Adapters** (`providers/`) | Implement `EmbeddingProvider` and `LLMClient` protocols (`mock`, deferred `local` and `eu_api`); translate vendor timeouts/errors into `ProviderError`. | No direct SQL queries, no bypassing `prepare_outbound_llm_request` on external calls. |
+| **8. Ingestion Pipeline** (`ingestion/`) | Stateless stage processors transforming uploaded PDFs into validated pages, sections, paragraphs, tables, chunks, page PNGs, and diagnostics. | Does not manage HTTP auth or invent DB roles. |
+| **9. Retrieval & RAG Pipeline** (`retrieval/`) | Execute language detection, query embedding, metadata-filtered FTS + vector retrieval, RRF fusion, optional reranking, prompt assembly, verification, abstention. | Must never scrub retrieved official chunks or execute unverified citations. |
+| **10. Security & Observability** (`security/`, `config/`) | Centralized settings, `scrub_pii`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, upload validation, auth/rate helpers, sanitized exceptions. | Must never log `.env` secrets, raw DB URLs, or unredacted PII on error. |
 
 ---
 
-## 3. Component Responsibilities
+## 4. Detailed Companion Blueprints
 
-### 3.1 Presentation Layer: React + TypeScript + Vite + Tailwind CSS
-- **Independent Frontend Application:** Built and developed separately from Python using React, TypeScript, Vite, and Tailwind CSS (no Next.js SSR server, Redux, or microservice split). The browser client contains only public frontend build configuration (e.g., `VITE_API_BASE_URL` for local dev vs. deployed backend URL) and **never** holds database credentials, provider API keys, or direct PostgreSQL/pgvector connections.
-- **Typed API Contract Consumption:** TypeScript interfaces mirror FastAPI Pydantic v2 request/response schemas (planned in Phase 1). Consistent client-side handling governs loading indicators, structured validation errors, timeouts, and abstention states.
-- **Student Q&A Workspace:** Program/regulation version selector (`PO 2022`, `PO 2019`), conversational chat history, progressive or streaming response rendering, feedback submission controls, and persistent legal disclaimer.
-- **Citation & Visual Evidence Inspector:** Parses structured citations returned by FastAPI, allowing the student to click any reference to inspect:
-  - Document title, regulation version, and legal section path (`§ 15 Abs. 2`).
-  - Extraction badge (`Native Text`, `Structured Table`, or `OCR Scan`).
-  - Exact verbatim German source quote.
-  - Rendered PNG image of the cited PDF page obtained strictly through controlled FastAPI preview endpoints (planned)—never exposing raw backend filesystem paths.
-- **Admin Upload & Ingestion Diagnostics View:** Protected admin view allowing authenticated curators to upload PDFs with regulation metadata, monitor ingestion job status (`pending`, `processing`, `completed`, `failed`), and review OCR/table diagnostics via backend endpoints.
+To keep specifications focused and implementation-ready, detailed specifications live in companion documents:
 
-### 3.2 Backend API Layer: FastAPI (Modular Monolith)
-- **Contract Ownership & Endpoints:** FastAPI owns all REST API schemas, business logic, ingestion workflows, retrieval, and citation verification using Pydantic v2. *(Phase 0 status: only `/health/live` and `/health/ready` are implemented; query, document, feedback, page-preview, and admin ingestion endpoints remain **planned Phase 1 contracts**.)*
-- **Centralized Authentication, Upload Security & CORS:** Enforces centralized backend authorization on admin endpoints (Bearer token / API key in MVP; university OIDC/Shibboleth in Phase 2/3), per-IP rate limiting, explicit CORS allowlists for the Vite dev/production origin, and safe PDF upload validation (size limits, MIME/magic-byte check, path-traversal prevention via validated storage keys).
-- **Environment & Deployment Boundaries:** Backend secrets and settings live exclusively in server-side `.env` loaded via Pydantic Settings (`src/studyreg/config/settings.py`). In local development, Vite runs a separate dev server proxying/calling FastAPI over HTTP; in production/Docker deployment, Vite builds static assets served separately or behind a reverse proxy routing `/api/*` over HTTPS to the single FastAPI modular monolith backend.
-- **PII Scrubber & Outbound Boundary:** Runs deterministic pattern sanitization (`scrub_pii`, `PIISafeLoggingFilter`, `prepare_outbound_llm_request`) so student PII is masked in logs, error messages, and external LLM requests without mutating stored source documents or original internal queries.
-
-### 3.3 Offline Document Ingestion Pipeline
-Instead of a naive `pdf_to_text()` loop, ingestion runs asynchronously per document and executes five deterministic stages:
-
-#### Stage A: Page-Level Classification (`Page Classifier`)
-For every page $p \in [1, N]$ using **PyMuPDF (`fitz`)**:
-- Inspects native extractable character count, character-to-whitespace ratio, presence of garbled/mojibake font encodings, and percentage of page area covered by raster images.
-- Classifies each page into one of three modes:
-  1. `NATIVE_DIGITAL`: High selectable text density, valid Unicode mapping.
-  2. `SCANNED_IMAGE`: Zero or negligible selectable text (< 50 meaningful chars) or full-page raster image.
-  3. `HYBRID_MIXED`: Selectable text alongside large embedded raster figures/scanned insets.
-
-#### Stage B: Multimodal Content Extraction
-- **Native Layout & Tables (`Docling` + `PyMuPDF`):**
-  - `Docling` reconstructs reading order (handling multi-column layouts, headings, lists, and footnotes) and strips repeating running headers/footers.
-  - Detected tables (*Studienverlaufsplan*, *Modulkatalog*, *Notenskala*) are serialized to **Markdown tables** (and optional HTML fallback for complex merged cells) so column headers remain bound to cell values.
-- **OCR Engine (`Tesseract OCR` with `deu+eng`):**
-  - Triggered for `SCANNED_IMAGE` pages and rasterized figure regions in `HYBRID_MIXED` pages.
-  - PyMuPDF renders the page at **300 DPI**; preprocessing applies grayscale conversion, adaptive thresholding/contrast normalization, and deskewing before passing to Tesseract (`--psm 3` or `--psm 6` depending on layout, `deu+eng`).
-  - Records word/page mean OCR confidence score (`0–100`) in chunk metadata so low-quality scans are flagged to admins.
-- **Diagram & Figure Handler:**
-  - Embedded diagrams/flowcharts (e.g., thesis approval workflows, prerequisite graphs) are detected via PyMuPDF image/vector block inspection and Docling figure blocks.
-  - **MVP Strategy:** Extracts figure captions + surrounding explanatory paragraphs + OCR text inside the figure, tagging the chunk as `chunk_type = "figure"` and linking it directly to the rendered page PNG so students can visually inspect the diagram.
-  - **Phase 3 Enhancement:** Optional Vision-Language Model (VLM) summarization generates structured text descriptions of arrows/decision branches for complex flowcharts.
-
-#### Stage C: Legal- & Table-Aware Chunking
-- **Regex & Heading Hierarchy Parser:** Identifies German regulatory boundaries (`Teil`, `Kapitel`, `§ <num>`, `Abs. (<num>)`, `Anlage <num>`, `Modul <code/name>`) and attaches a `section_path` string to every chunk.
-- **Prose Chunking:** Keeps complete `§` subsections together where possible (target 350–650 tokens, max ~900 tokens, 60–100 token overlap only within long paragraphs), prepending `[Document Title | Section Path]` as contextual header text for embedding quality while preserving clean `verbatim_text` for citation display.
-- **Table Chunking:** Never splits a table inside a row. Small/medium tables stay intact as a single `table` chunk. Large multi-page tables split by logical row groups while **prepending the Markdown table header row** to every child chunk.
-
-#### Stage D: Page Preview Rendering & Embedding
-- PyMuPDF renders every PDF page to a medium-resolution PNG (e.g., 150 DPI) stored in `/data/pages/{doc_id}/page_{n:04d}.png` for instant UI citation preview without exposing raw unindexed PDF internals.
-- Chunks are batch-embedded via the configured Embedding Service and committed atomically to PostgreSQL (`documents`, `pages`, `chunks` tables).
-
-### 3.4 Persistence Layer: PostgreSQL + pgvector
-Using a single PostgreSQL 16 instance with `pgvector` eliminates infrastructure sprawl while providing ACID transactions for document versioning and hybrid retrieval:
-- `documents`: `id`, `title`, `university`, `program_name`, `version_label`, `regulation_type`, `effective_date`, `sha256`, `status`, `ingestion_report_json`, `created_at`.
-- `chunks`: `id`, `document_id`, `chunk_type` (`prose` | `table` | `ocr` | `figure`), `page_start`, `page_end`, `section_path`, `verbatim_text`, `embedding_text`, `ocr_confidence`, `embedding VECTOR(d)` (HNSW index), `tsv TSVECTOR` (GIN index, `'german'` text search config), `token_count`.
-- `query_logs` & `feedback`: anonymized `query_id`, `scrubbed_query`, `program_filter`, `retrieved_chunk_ids`, `cited_chunk_ids`, `abstained` (bool), `latency_ms`, `user_rating`, `feedback_category`.
-
-### 3.5 Online Retrieval & Grounded Generation Pipeline
-
-#### MVP Flow (Deterministic Python Pipeline)
-```mermaid
-sequenceDiagram
-    actor Student
-    participant UI as React Frontend
-    participant API as FastAPI Backend (Planned REST)
-    participant DB as PostgreSQL + pgvector
-    participant LLM as LLM Provider Boundary
-    participant Verifier as Citation Verifier
-
-    Student->>UI: Select PO 2022 + Ask question
-    UI->>API: HTTPS POST (planned query endpoint)
-    API->>API: Scrub PII & embed query
-    API->>DB: Dense vector search (Top 25, scoped to PO 2022)
-    API->>DB: German tsvector BM25/rank search (Top 25, scoped)
-    DB-->>API: Candidate chunks
-    API->>API: Reciprocal Rank Fusion (RRF) + Rerank to Top 6
-    API->>API: Confidence Gate Check
-    alt Retrieval score below abstention threshold
-        API-->>UI: Safe Abstention ("Not covered in regulations")
-    else Sufficient evidence
-        API->>LLM: Prompt with numbered chunks [C1..C6] + strict grounding rules
-        LLM-->>API: Answer with inline tags [C1], [C3] + abstention flag if partial
-        API->>Verifier: Validate every [Cx] exists in retrieved set & map to metadata
-        Verifier-->>API: Verified Answer + Structured Citations + Page Preview URLs
-        API-->>UI: JSON Response (or SSE Stream)
-    end
-```
-
-1. **Dual-Path Hybrid Search:**
-   - **Dense Semantic Search (`pgvector` HNSW cosine distance):** Captures paraphrased student queries (e.g., *"Was passiert wenn ich durchfalle?"* → *Wiederholung von Prüfungen*).
-   - **Lexical Full-Text Search (`tsvector` with German dictionary + exact token matching):** Ensures exact hits on `§ 14`, `Abs. 2`, `ECTS`, `LP`, and module codes (`INF-B-210`) that embeddings alone can blur.
-2. **Reciprocal Rank Fusion (RRF) + Reranking:** Combines dense and lexical rankings (`score = 1/(k + rank_dense) + 1/(k + rank_lex)`), optionally followed by a lightweight cross-encoder reranker (or top-K cutoff) and neighbor-chunk expansion for split `§` sections.
-3. **Pre-Generation & Post-Generation Abstention Gate:**
-   - If top fused/reranked scores fall below a calibrated empirical threshold, skip LLM synthesis or return a high-confidence abstention template.
-   - Inside the prompt, the LLM is instructed to state clearly if only part of the question is answered or if the regulations contain no rule on the topic.
-4. **Deterministic Citation Verifier:**
-   - The LLM cites chunks strictly by ephemeral context IDs (`[C1]`, `[C2]`) rather than typing arbitrary page numbers from memory.
-   - The Python post-processor maps `[C1]` deterministically back to PostgreSQL metadata (`doc_title`, `section_path`, `page_start`, `verbatim_text`, `page_image_url`). Any malformed or out-of-range citation tag is caught and stripped/flagged before response delivery.
-
-#### Phase 2 Evolution: LangChain & LangGraph Orchestration
-When moving from single-regulation Q&A to multi-document corpora (*APO + FPO + Änderungssatzungen*):
-- **LangGraph StateGraph** replaces the linear `ORCH` function with explicit state nodes:
-  1. `classify_intent`: Determines whether the query is simple lookup, cross-document comparison, out-of-scope, or requires PO version clarification.
-  2. `retrieve_primary`: Runs the existing PostgreSQL hybrid retriever.
-  3. `extract_cross_references`: Scans retrieved chunks for legal references (`gemäß § 9 APO`, `siehe Anlage 2`) and executes a bounded 1-hop follow-up retrieval.
-  4. `resolve_amendments`: Checks if any *Änderungssatzung* modifies the retrieved `§` for the user's cohort/effective date.
-  5. `synthesize_and_verify`: Runs the grounded LLM synthesis and deterministic Citation Verifier.
+- **[API_DESIGN.md](./API_DESIGN.md):** Planned `/api/v1` REST endpoints, Pydantic schemas, auth rules, validation constraints, and sanitized error contracts.
+- **[INGESTION_DESIGN.md](./INGESTION_DESIGN.md):** 12-stage PDF ingestion pipeline, OCR/table/diagram handling, `IngestionJob`/`IngestionEvent` state machine, deduplication, and resource budgets.
+- **[RAG_PIPELINE_DESIGN.md](./RAG_PIPELINE_DESIGN.md):** 12-stage retrieval & synthesis flow, German/English cross-lingual retrieval, RRF + reranking, `[Cx]` verification, and abstention thresholds.
+- **[SECURITY_DESIGN.md](./SECURITY_DESIGN.md):** Auth boundaries, untrusted PDF safeguards, PII logging/egress boundaries, rate limiting, transaction ownership, and retry reliability.
 
 ---
 
-## 4. Key Architectural Trade-Offs
+## 5. Key Architectural Trade-Offs
 
 | Decision Area | Chosen Approach | Alternative Considered | Rationale & Trade-Off |
 | :--- | :--- | :--- | :--- |
-| **Vector + Search Store** | **PostgreSQL + pgvector + native `tsvector`** | Dedicated Vector DB (Qdrant/Milvus) + Elasticsearch | **Rationale:** University regulation corpora are modest in size (10k–100k chunks), making a single ACID database drastically simpler to operate, backup, and filter by relational metadata (`program`, `version`, `effective_date`). **Trade-off:** Less horizontal sharding out of the box than Milvus, which is unnecessary at university scale. |
-| **PDF Extraction** | **Hybrid PyMuPDF page router + Docling + Tesseract OCR** | PyMuPDF-only or pure VLM-per-page | **Rationale:** PyMuPDF alone scrambles multi-column layouts and complex *Studienverlaufsplan* tables; running VLM on every page is slow and costly. Docling handles native layout/tables cleanly while Tesseract handles scanned pages reliably offline. **Trade-off:** Higher ingestion CPU/RAM footprint (~2–4 GB for Docling models) mitigated by async background ingestion. |
-| **Orchestration (MVP vs. P2)** | **Clean Python pipeline in MVP; LangChain/LangGraph in Phase 2** | LangGraph from Day 1 | **Rationale:** Starting with direct Python + SQL + HTTP calls keeps MVP debugging, latency profiling, and prompt iteration transparent without framework overhead. Introducing LangGraph in Phase 2 directly solves stateful multi-hop cross-reference and amendment loops where a graph shines. **Trade-off:** Requires keeping retrieval/LLM interfaces clean so Phase 2 migration is a drop-in swap of the orchestrator module. |
-| **Citation Mechanism** | **Ephemeral ID grounding (`[C1]`) + deterministic metadata mapping** | Asking LLM to write `[Doc, § X, Page Y]` free-form | **Rationale:** LLMs frequently misread or hallucinate page numbers inside long contexts. Binding citations to `[C1..Cn]` and resolving page/section metadata in code guarantees 100% metadata fidelity. |
-| **Async Job Queue (MVP)** | **PostgreSQL job table + FastAPI background worker** | Celery + Redis / RabbitMQ | **Rationale:** Avoids running an extra message broker in Docker for low-frequency admin PDF uploads. Can be upgraded to Celery/ARQ cleanly if multi-tenant concurrency grows. |
+| **Backend Style** | **Modular Monolith (FastAPI)** | Microservices (API + Ingestion + Retrieval services) | Respects 16 GB RAM / Windows dev constraints and eliminates RPC/broker complexity while preserving strict module boundaries. |
+| **Vector + Search Store** | **PostgreSQL 15 + `pgvector` + native `tsvector`** | Dedicated Vector DB (Qdrant/Milvus) + Elasticsearch | Single ACID database guarantees atomic provenance across chunks, versions, and tables with strict relational filtering (`regulation_version_id`). |
+| **PDF Extraction** | **PyMuPDF page router + Docling + Tesseract OCR** | PyMuPDF-only or VLM on every page | PyMuPDF alone scrambles multi-column/table layouts; pure VLM violates RAM/VRAM/storage budgets. Hybrid routing keeps ingestion accurate and offline. |
+| **Background Jobs (MVP)** | **PostgreSQL `ingestion_jobs` + async worker loop** | Celery + Redis / RabbitMQ | Reuses existing PostgreSQL 15 instance without running Redis/broker services; supports deterministic retries via `attempt_number`. |
+| **Citation Mechanism** | **Ephemeral context IDs (`[C1..Cn]`) + DB resolution** | Free-form LLM citation strings | Prevents hallucinated page numbers or section names by resolving `[Cx]` deterministically to `chunks` → `chunk_elements` → `document_pages`. |
+| **Conversation History** | **Client-scoped request turns in MVP** | Server-side multi-turn session DB tables | Preserves anonymous no-login MVP privacy and avoids storing PII-heavy conversational history in PostgreSQL. |
 
 ---
 
-## 5. Technical Risks & Mitigations
+## 6. Technical Risks & Mitigations
 
 | Risk ID | Risk Description | Severity | Mitigation Strategy |
 | :--- | :--- | :--- | :--- |
-| **RISK-01** | **OCR Corruption of Legal Symbols & Umlauts:** Poor scans corrupt `§` into `S` or `$`, or drop `ä/ö/ü/ß`, breaking lexical retrieval and altering meaning (e.g., *kann* vs. *muss*, negation *nicht*). | High | Rasterize at ≥ 300 DPI; preprocess (grayscale, deskew, contrast); force Tesseract `deu+eng` traineddata; compute page OCR confidence and warn admins if < 70%; use hybrid dense+lexical search so semantic vectors recover minor OCR typos. |
-| **RISK-02** | **Broken Table Semantics in *Studienverlaufspläne*:** Multi-page or multi-header ECTS tables split across chunks lose semester or module associations, causing wrong credit totals. | High | Use Docling table structure recognition; serialize tables as Markdown with header rows; repeat headers on every row-group split; add a dedicated tabular Q&A slice to the Golden Dataset. |
-| **RISK-03** | **Omission of Legal Exceptions & Cross-References:** Retrieving `§ 14 Abs. 1` without `Abs. 2` (*"Abweichend von Absatz 1..."*) or a linked `Anlage` yields a dangerously incomplete answer. | Critical | Perform parent/sibling chunk expansion within the same `§` in MVP; add explicit cross-reference graph/hop retrieval in Phase 2 LangGraph. |
-| **RISK-04** | **Version Contamination (*PO 2019* vs. *PO 2022*):** Mixing rules from an older examination regulation into a newer cohort's answer. | Critical | Enforce mandatory `program_name` + `version_label` metadata filter in all SQL/pgvector `WHERE` clauses; display active regulation scope prominently in every UI message. |
-| **RISK-05** | **Hallucinated Rules or Citations:** LLM fills gaps from general knowledge of German universities rather than the uploaded PDF. | Critical | Low-temperature synthesis (`0.0–0.1`), strict XML context delimiters, pre- and post-generation abstention gates, ephemeral `[Cx]` citation verification, and automated RAGAS faithfulness CI gate. |
-| **RISK-06** | **Diagrams Containing Critical Workflow Logic:** Flowcharts without text captions lose arrow/branch meaning during text extraction. | Medium | Extract embedded figure OCR + surrounding captions in MVP + display rendered page PNG directly to the student; add VLM flowchart-to-text enrichment in Phase 3. |
-| **RISK-07** | **GDPR / Data Residency Exposure via External LLM API:** Student pastes PII or admin uploads internal draft PDF sent to non-EU API. | High | Scrub PII before logging/calling external APIs; enforce EU-hosted zero-retention endpoints or drop-in self-hosted LLM (Ollama/vLLM) via provider interface. |
+| **RISK-01** | **OCR Corruption of `§` and Umlauts (`ä/ö/ü/ß`)** | High | Rasterize at ≥ 300 DPI, grayscale/deskew preprocessing, force Tesseract `deu+eng`, record confidence in `document_pages.extraction_metadata`, surface warnings < 70%, rely on dense + lexical fusion. |
+| **RISK-02** | **Broken Table Semantics in *Studienverlaufspläne*** | High | Extract structured cells/spans via Docling into `document_tables.structured_data` + `markdown_text`; split oversized tables along row boundaries only while repeating header rows. |
+| **RISK-03** | **Omission of Legal Cross-References & Exceptions** | Critical | Expand neighbor/sibling chunks within the same `section_id` in Phase 1; add bounded LangGraph cross-reference hopping in Phase 2. |
+| **RISK-04** | **Regulation Version Contamination (*PO 2019* vs. *PO 2022*)** | Critical | Mandatory `regulation_version_id` / `is_current` SQL filter inside every pgvector & `tsvector` query; partial unique index enforces single `is_current` per regulation. |
+| **RISK-05** | **Hallucinated Rules or Citations** | Critical | Low-temperature grounded prompting, pre/post abstention gates, ephemeral `[Cx]` verification against retrieved `chunk_id`s, Golden Dataset CI gate. |
+| **RISK-06** | **Resource Exhaustion on 16 GB RAM / 2 GB VRAM** | High | CPU-first inference (`MAX_WORKERS=2`, `CPU_THREAD_LIMIT=4`), sequential heavy Docling/OCR page processing with temp cleanup, 10 GB total model/storage cap. |
+| **RISK-07** | **PII or Credential Leakage in Logs / External APIs** | High | `PIISafeLoggingFilter` on log handlers, `_scrub_provider_message` on exceptions, `prepare_outbound_llm_request` before `eu_api` egress, least-privilege `studyreg_app` DB role. |

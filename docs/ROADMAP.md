@@ -44,22 +44,24 @@ flowchart LR
 
 **Objective:** Deliver an end-to-end production-grade MVP capable of ingesting mixed/scanned German PDFs and answering student questions with deterministic, visually verifiable citations.
 
-### Scope & Requirement Mapping
-- **Ingestion (`FR-ING-01` to `FR-ING-06`, `FR-ING-08` to `FR-ING-10`):**
-  - Page-level classifier routing between PyMuPDF/Docling (native prose & tables) and Tesseract OCR (`deu+eng` at 300 DPI).
-  - Table-aware chunking (Markdown serialization + header repetition on split tables).
-  - Figure/diagram caption + OCR indexing + 150 DPI page PNG preview generation.
-  - Async job runner with ingestion quality diagnostics report.
-- **Retrieval & Grounding (`FR-RET-01` to `FR-RET-04`, `FR-GEN-01` to `FR-GEN-03`, `FR-CIT-01` to `FR-CIT-03`):**
-  - Program/version metadata scoping (`WHERE program_name = ... AND version_label = ...`).
-  - Hybrid dense (`pgvector`) + German lexical (`tsvector`) retrieval with Reciprocal Rank Fusion (RRF) and second-stage reranking.
-  - Neighbor/parent `§` chunk expansion.
-  - Pre- and post-generation abstention gates + deterministic `[C1]` citation verifier.
-- **Frontend & Backend REST Integration (`FR-UI-01` to `FR-UI-04`, `FR-ADM-01`, `NFR-*`):**
-  - Implement typed FastAPI REST API contracts (chat query, citation metadata, controlled PDF page preview delivery, feedback submission, and protected admin document upload/ingestion diagnostics).
-  - Build the separate **React + TypeScript + Vite + Tailwind CSS** frontend communicating with FastAPI exclusively over REST: student Q&A chat, program/version selector, clickable citation inspector, verbatim evidence excerpt drawer, PDF page preview viewer, persistent legal disclaimer, and feedback controls.
-  - Token-protected Admin Upload & Ingestion Diagnostics view in React backed by authenticated FastAPI endpoints + PII scrubbing prior to logging and external LLM handoff.
-  - Add frontend unit/component tests and end-to-end REST API integration tests covering error/loading states and auth enforcement.
+### Scope & Requirement Mapping (See Detailed Blueprints)
+Phase 1 implementation follows a dependency-ordered sequence grounded in the backend blueprints ([SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md), [API_DESIGN.md](./API_DESIGN.md), [INGESTION_DESIGN.md](./INGESTION_DESIGN.md), [RAG_PIPELINE_DESIGN.md](./RAG_PIPELINE_DESIGN.md), [SECURITY_DESIGN.md](./SECURITY_DESIGN.md)):
+
+1. **Step 1 — Security, Config & Schema Completion:**
+   - Centralize shared error/header sanitization under `studyreg.security`, add upload/CORS/admin-auth settings, and apply Phase 1 Alembic migration adding language-aware `tsvector` + GIN indexes, pgvector HNSW index (`chunk_embeddings`), `query_logs`, and `feedback` tables.
+2. **Step 2 — Database Repositories & Storage Layer (`FR-ING-*`, `FR-RET-*`):**
+   - Implement SQLAlchemy 2.x repositories (`RegulationRepository`, `DocumentRepository`, `ChunkRepository`, `IngestionJobRepository`, `TelemetryRepository`) and validated local PDF/page-PNG file storage using `validate_storage_key`.
+3. **Step 3 — Ingestion Pipeline (`FR-ING-01` to `FR-ING-06`, `FR-ING-08` to `FR-ING-10`):**
+   - Page-level classifier routing between PyMuPDF/Docling (native prose & tables) and Tesseract OCR (`deu+eng` at 300 DPI).
+   - Table-aware chunking (Markdown + structured JSONB + header repetition on split tables), figure caption/OCR indexing, 150 DPI page PNG preview generation, and async `IngestionJob` / append-only `IngestionEvent` tracking with quality diagnostics.
+4. **Step 4 — Embedding & LLM Provider Adapters:**
+   - Implement CPU-first local multilingual E5 adapter (`intfloat/multilingual-e5-small`, applying `"query: "` / `"passage: "` prefixes inside `_embed_*_raw`) and local/EU-hosted LLM adapters enforcing `OutboundLLMRequest` PII scrubbing.
+5. **Step 5 — Retrieval, Citation Verification & Services (`FR-RET-01` to `FR-RET-04`, `FR-GEN-01` to `FR-GEN-04`, `FR-CIT-01` to `FR-CIT-03`):**
+   - Version-scoped hybrid dense (`pgvector`) + language-aware lexical (`tsvector`) retrieval with Reciprocal Rank Fusion (RRF), optional lightweight CPU reranker, sibling `section_id` expansion, `[C1..Cn]` verification, and pre/post abstention gates.
+6. **Step 6 — FastAPI Domain Endpoints & Auth/Rate Guards:**
+   - Expose versioned `/api/v1` REST contracts (regulations, versions, documents, page PNG previews, query/citations, feedback, token-protected admin upload & job diagnostics).
+7. **Step 7 — React Frontend & E2E Integration (`FR-UI-01` to `FR-UI-04`, `FR-ADM-01`, `NFR-*`):**
+   - Build the separate **React + TypeScript + Vite + Tailwind CSS** frontend communicating with FastAPI exclusively over REST: student Q&A chat, program/version selector, clickable citation inspector, verbatim evidence excerpt drawer, PDF page preview viewer, persistent legal disclaimer, feedback controls, and admin upload/diagnostics view, backed by frontend unit/component tests and REST integration tests.
 
 ### Exit Criteria (MVP Release Gates)
 - Golden Dataset Benchmark passes: Faithfulness ≥ 95%, Citation Match ≥ 92%, Retrieval Recall@5 ≥ 88%, Safe Abstention ≥ 95%.
@@ -83,7 +85,7 @@ flowchart LR
   - Store normalized bounding-box coordinates (`bbox`) during Docling/PyMuPDF/Tesseract extraction to draw highlighted overlays on cited PDF page previews.
   - Split async ingestion into a dedicated Docker `worker` container sharing the `api` codebase so heavy Docling/OCR runs never affect online query latency.
 - **Admin Telemetry & Continuous Eval (`FR-ADM-02`):**
-  - Add evaluation & feedback analytics dashboard (latency percentiles, abstention trends, downvoted queries, Golden Dataset CI regression tracking).
+  - Add evaluation & feedback analytics dashboard views in React backed by FastAPI telemetry aggregations over `query_logs` and `feedback` (latency percentiles, abstention trends, downvoted queries, Golden Dataset CI regression tracking).
 
 ### Exit Criteria
 - Multi-hop cross-reference test suite (25+ queries spanning APO + FPO + *Änderungssatzung*) achieves ≥ 90% answer accuracy and ≥ 94% citation precision.
@@ -101,8 +103,9 @@ flowchart LR
   - Integrate an optional Vision-Language Model (VLM) pass during ingestion for detected non-table figures/flowcharts (e.g., thesis approval workflows, module prerequisite graphs) to generate structured node/edge descriptions reviewed in the Admin UI.
 - **Full Bilingual DE/EN Support (`FR-GEN-04`):**
   - Bilingual UI toggle (German / English), domain-specific German-English academic glossary normalization (*Regelstudienzeit*, *Freiversuch*, *Prüfungsanspruch*), and side-by-side English explanation + original German citation excerpt.
-- **University Identity & Governance:**
-  - Replace static admin token with University OIDC / Shibboleth SSO and RBAC (Student, Advisor, Admin).
+- **Bilingual UX & University Identity Governance:**
+  - Add React DE/EN language toggle with side-by-side English explanation and original German verbatim citations.
+  - Replace static MVP admin token with University OIDC / Shibboleth SSO and RBAC (Student, Advisor, Admin).
   - Support self-hosted open-weight LLM deployment blueprint (vLLM / Ollama on university GPU nodes) for zero-external-egress compliance.
 
 ### Exit Criteria

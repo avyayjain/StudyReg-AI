@@ -41,7 +41,7 @@
   - **Fast Tooling Without Framework Bloat (`Vite` + `Tailwind CSS`):** Vite delivers rapid local dev HMR and lightweight static production builds without requiring a Next.js SSR server; Tailwind CSS enables accessible, responsive German/English regulatory UI styling without extra heavy component libraries or global state frameworks (such as Redux).
 - **Engineering Discipline:** Frontend state remains localized to React components/hooks; no database credentials, storage paths, or provider API keys ever exist in the frontend codebase or build output. (Phase 0 establishes architecture alignment only; frontend packages and source code are introduced in Phase 1.)
 
-### 2.4 PostgreSQL 16 + `pgvector` (Unified Storage & Hybrid Search)
+### 2.4 PostgreSQL 15+ + `pgvector` (Unified Storage & Hybrid Search)
 - **Why chosen over a separate Vector DB (Qdrant/Pinecone/Weaviate) + Elasticsearch:**
   1. **Relational Integrity + Vector Search in One Transaction:** Deleting or replacing an obsolete *Prüfungsordnung* atomically removes its metadata, chunks, and vectors without distributed sync drift.
   2. **Strict Metadata Pre-Filtering:** Filtering `WHERE program_name = ... AND version_label = ...` before or alongside HNSW vector scan guarantees zero cross-program leakage.
