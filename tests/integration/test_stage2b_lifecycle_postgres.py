@@ -409,6 +409,248 @@ def test_upload_intent_lifecycle_transitions_leases_and_stale_worker_rejection()
         engine.dispose()
 
 
+def test_reconciliation_verifies_complete_document_identity_on_postgres() -> None:
+    """Reconciliation succeeds only when all 4 identity fields match; mismatches preserve intent."""
+    engine = create_db_engine()
+    try:
+        intent_svc = UploadIntentLifecycleService()
+        intent_repo = UploadIntentRepository()
+        doc_repo = SourceDocumentRepository()
+
+        with Session(engine) as session:
+            _, ver1 = _seed_regulation_and_version(session, is_current=True)
+            _, ver2 = _seed_regulation_and_version(session, is_current=False)
+            future = datetime.now(UTC) + timedelta(minutes=10)
+
+            def _assert_intent_unchanged(
+                intent_id: uuid.UUID,
+                *,
+                expected_status: str,
+                expected_worker: str,
+                expected_lease: datetime,
+            ) -> None:
+                refreshed = intent_repo.get_by_id(session, intent_id, populate_existing=True)
+                assert refreshed is not None
+                assert refreshed.status == expected_status
+                assert refreshed.worker_id == expected_worker
+                assert refreshed.lease_expires_at == expected_lease
+
+            # Case 1: Missing SourceDocument fails and leaves intent untouched.
+            doc1_id = uuid.uuid4()
+            intent_missing = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=doc1_id,
+                target_storage_key=f"documents/{ver1.id}/{doc1_id}.pdf",
+                expected_sha256="1" * 64,
+                worker_id="w-missing",
+                lease_expires_at=future,
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                intent_svc.reconcile_registered_from_existing_document(
+                    session, upload_id=intent_missing.id
+                )
+            _assert_intent_unchanged(
+                intent_missing.id,
+                expected_status=UploadIntentStatus.PROMOTING.value,
+                expected_worker="w-missing",
+                expected_lease=future,
+            )
+
+            # Case 2: Same storage_key but different document ID fails (via storage-key fallback).
+            expected_doc_id = uuid.uuid4()
+            shared_key = f"documents/{ver1.id}/{expected_doc_id}.pdf"
+            shared_sha = "2" * 64
+            intent_diff_id = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=expected_doc_id,
+                target_storage_key=shared_key,
+                expected_sha256=shared_sha,
+                worker_id="w-diff-id",
+                lease_expires_at=future,
+            )
+            intent_diff_id = intent_svc.transition_to_cleanup_pending(
+                session,
+                upload_id=intent_diff_id.id,
+                worker_id="rec-diff-id",
+                lease_expires_at=future,
+                expected_owner_worker_id="w-diff-id",
+            )
+            other_doc_id = uuid.uuid4()
+            doc_repo.create(
+                session,
+                SourceDocument(
+                    id=other_doc_id,
+                    regulation_version_id=ver1.id,
+                    language="de",
+                    document_type=DocumentType.ORIGINAL,
+                    original_filename="diff_id.pdf",
+                    storage_key=shared_key,
+                    sha256_checksum=shared_sha,
+                    processing_status=ProcessingStatus.PENDING,
+                ),
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                intent_svc.reconcile_registered_from_existing_document(
+                    session, upload_id=intent_diff_id.id
+                )
+            _assert_intent_unchanged(
+                intent_diff_id.id,
+                expected_status=UploadIntentStatus.CLEANUP_PENDING.value,
+                expected_worker="rec-diff-id",
+                expected_lease=future,
+            )
+            assert doc_repo.get_by_id(session, other_doc_id) is not None
+
+            # Case 3: Same ID but different regulation_version_id fails.
+            doc3_id = uuid.uuid4()
+            key3 = f"documents/{ver1.id}/{doc3_id}.pdf"
+            sha3 = "3" * 64
+            intent_diff_ver = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=doc3_id,
+                target_storage_key=key3,
+                expected_sha256=sha3,
+                worker_id="w-diff-ver",
+                lease_expires_at=future,
+            )
+            doc_repo.create(
+                session,
+                SourceDocument(
+                    id=doc3_id,
+                    regulation_version_id=ver2.id,
+                    language="de",
+                    document_type=DocumentType.ORIGINAL,
+                    original_filename="diff_ver.pdf",
+                    storage_key=key3,
+                    sha256_checksum=sha3,
+                    processing_status=ProcessingStatus.PENDING,
+                ),
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                intent_svc.reconcile_registered_from_existing_document(
+                    session, upload_id=intent_diff_ver.id
+                )
+            _assert_intent_unchanged(
+                intent_diff_ver.id,
+                expected_status=UploadIntentStatus.PROMOTING.value,
+                expected_worker="w-diff-ver",
+                expected_lease=future,
+            )
+
+            # Case 4: Same ID but different storage_key fails.
+            doc4_id = uuid.uuid4()
+            key4 = f"documents/{ver1.id}/{doc4_id}.pdf"
+            sha4 = "4" * 64
+            intent_diff_key = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=doc4_id,
+                target_storage_key=key4,
+                expected_sha256=sha4,
+                worker_id="w-diff-key",
+                lease_expires_at=future,
+            )
+            doc_repo.create(
+                session,
+                SourceDocument(
+                    id=doc4_id,
+                    regulation_version_id=ver1.id,
+                    language="de",
+                    document_type=DocumentType.ORIGINAL,
+                    original_filename="diff_key.pdf",
+                    storage_key=f"documents/{ver1.id}/other_{doc4_id}.pdf",
+                    sha256_checksum=sha4,
+                    processing_status=ProcessingStatus.PENDING,
+                ),
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                intent_svc.reconcile_registered_from_existing_document(
+                    session, upload_id=intent_diff_key.id
+                )
+            _assert_intent_unchanged(
+                intent_diff_key.id,
+                expected_status=UploadIntentStatus.PROMOTING.value,
+                expected_worker="w-diff-key",
+                expected_lease=future,
+            )
+
+            # Case 5: Same ID but different sha256_checksum fails.
+            doc5_id = uuid.uuid4()
+            key5 = f"documents/{ver1.id}/{doc5_id}.pdf"
+            intent_diff_sha = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=doc5_id,
+                target_storage_key=key5,
+                expected_sha256="5" * 64,
+                worker_id="w-diff-sha",
+                lease_expires_at=future,
+            )
+            doc_repo.create(
+                session,
+                SourceDocument(
+                    id=doc5_id,
+                    regulation_version_id=ver1.id,
+                    language="de",
+                    document_type=DocumentType.ORIGINAL,
+                    original_filename="diff_sha.pdf",
+                    storage_key=key5,
+                    sha256_checksum="6" * 64,
+                    processing_status=ProcessingStatus.PENDING,
+                ),
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                intent_svc.reconcile_registered_from_existing_document(
+                    session, upload_id=intent_diff_sha.id
+                )
+            _assert_intent_unchanged(
+                intent_diff_sha.id,
+                expected_status=UploadIntentStatus.PROMOTING.value,
+                expected_worker="w-diff-sha",
+                expected_lease=future,
+            )
+
+            # Case 6: Exact matching SourceDocument succeeds and clears lease fields.
+            doc6_id = uuid.uuid4()
+            key6 = f"documents/{ver1.id}/{doc6_id}.pdf"
+            sha6 = "7" * 64
+            intent_exact = intent_svc.create_promoting_intent(
+                session,
+                regulation_version_id=ver1.id,
+                source_document_id=doc6_id,
+                target_storage_key=key6,
+                expected_sha256=sha6,
+                worker_id="w-exact",
+                lease_expires_at=future,
+            )
+            doc_repo.create(
+                session,
+                SourceDocument(
+                    id=doc6_id,
+                    regulation_version_id=ver1.id,
+                    language="en",
+                    document_type=DocumentType.ORIGINAL,
+                    original_filename="exact.pdf",
+                    storage_key=key6,
+                    sha256_checksum=sha6,
+                    processing_status=ProcessingStatus.PENDING,
+                ),
+            )
+            reconciled = intent_svc.reconcile_registered_from_existing_document(
+                session, upload_id=intent_exact.id
+            )
+            assert reconciled.status == UploadIntentStatus.REGISTERED.value
+            assert reconciled.worker_id is None
+            assert reconciled.lease_expires_at is None
+
+            session.rollback()
+    finally:
+        engine.dispose()
+
+
 def test_transaction_a_registration_atomicity_races_and_failure_rollback() -> None:
     """Verify Transaction A atomicity, race errors, lost leases, and partial failure rollback."""
     engine = create_db_engine()

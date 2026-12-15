@@ -361,6 +361,17 @@ class UploadIntentLifecycleService:
                 error_code="SOURCE_DOCUMENT_MISSING_FOR_RECONCILIATION",
             )
 
+        if (
+            matching_doc.id != intent.source_document_id
+            or matching_doc.regulation_version_id != intent.regulation_version_id
+            or matching_doc.storage_key != intent.target_storage_key
+            or matching_doc.sha256_checksum != intent.expected_sha256
+        ):
+            raise RegistrationIntegrityError(
+                "Existing SourceDocument identity does not match UploadIntent.",
+                error_code="RECONCILIATION_DOCUMENT_IDENTITY_MISMATCH",
+            )
+
         updated = self._intent_repo.conditional_transition(
             session,
             upload_id=upload_id,

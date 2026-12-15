@@ -39,6 +39,7 @@ from studyreg.services import (
     IngestionEventAuditService,
     InvalidStateTransitionError,
     RegistrationIntegrityError,
+    UploadIntentLifecycleService,
     validate_upload_intent_transition,
 )
 
@@ -236,3 +237,46 @@ def test_entities_compile_clean_for_repository_models() -> None:
     assert SourceDocument.__tablename__ == "source_documents"
     assert IngestionJob.__tablename__ == "ingestion_jobs"
     assert RegulationVersion.__tablename__ == "regulation_versions"
+
+
+def test_reconcile_rejects_storage_key_fallback_with_mismatched_identity() -> None:
+    """Unit check: storage-key fallback still enforces all four identity fields."""
+    mock_session = MagicMock()
+    ver_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    upload_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    intent = UploadIntent(
+        id=upload_id,
+        regulation_version_id=ver_id,
+        source_document_id=doc_id,
+        target_storage_key=f"documents/{ver_id}/{doc_id}.pdf",
+        expected_sha256="a" * 64,
+        status=UploadIntentStatus.CLEANUP_PENDING,
+        worker_id="reconciler-1",
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    wrong_id_doc = SourceDocument(
+        id=uuid.uuid4(),
+        regulation_version_id=ver_id,
+        language="de",
+        document_type=DocumentType.ORIGINAL,
+        original_filename="other.pdf",
+        storage_key=intent.target_storage_key,
+        sha256_checksum=intent.expected_sha256,
+    )
+
+    intent_repo = MagicMock(spec=UploadIntentRepository)
+    doc_repo = MagicMock(spec=SourceDocumentRepository)
+    intent_repo.get_by_id_or_raise.return_value = intent
+    doc_repo.get_by_id.return_value = None
+    doc_repo.get_by_storage_key.return_value = wrong_id_doc
+
+    svc = UploadIntentLifecycleService(intent_repo=intent_repo, document_repo=doc_repo)
+    with pytest.raises(RegistrationIntegrityError, match="identity") as exc_info:
+        svc.reconcile_registered_from_existing_document(mock_session, upload_id=upload_id)
+
+    assert exc_info.value.error_code == "RECONCILIATION_DOCUMENT_IDENTITY_MISMATCH"
+    intent_repo.conditional_transition.assert_not_called()
+    mock_session.commit.assert_not_called()
