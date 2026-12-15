@@ -53,9 +53,10 @@ No single PDF library handles all four StudyReg AI document traits (prose, table
 - **PyMuPDF (`fitz`):**
   - *Role:* Fast page triage (text density, font/encoding sanity, image coverage %), 300 DPI rasterization for OCR, 150 DPI page PNG rendering for UI previews, and embedded image extraction.
   - *Why not PyMuPDF alone:* PyMuPDF's raw `get_text()` struggles with complex multi-column reading order and nested *Studienverlaufsplan* tables.
-- **Docling:**
-  - *Role:* Deep document layout understanding on digital/hybrid pages—accurately reconstructing reading order, separating headings/lists/footnotes, and exporting complex academic tables into structured Markdown/HTML with aligned headers and cells.
-  - *Trade-off:* Docling loads layout/table ML models (higher memory footprint ~2–4 GB during ingestion), so it runs inside the async ingestion worker rather than the latency-sensitive online query path.
+- **Docling (Gated by Phase 1 Feasibility Benchmark):**
+  - *Role:* Candidate layout/table extractor on digital/hybrid pages—reconstructing multi-column reading order and exporting complex academic tables into structured Markdown/structured JSONB cells.
+  - *Feasibility Gate & Trade-off:* Docling downloads ML weights and increases ingestion RAM usage (~2–4 GB). Before making Docling mandatory, Phase 1 runs a reproducible feasibility benchmark measuring peak RAM, total disk footprint (against the 10 GB budget), 80-page runtime (`<= 180s`), and extraction quality on representative German/English PDFs.
+- **Viable PyMuPDF + Tesseract Fallback:** Extraction is abstracted so **PyMuPDF (`fitz` block sorting + `find_tables()`) + Tesseract OCR (`deu+eng`)** serves as a complete, lightweight fallback whenever Docling exceeds resource budgets or on simpler deployments.
 - **Tesseract OCR (`deu` + `eng`):**
   - *Role:* Proven, open-source, fully offline OCR for scanned pages, stamped signature pages, and text embedded inside rasterized diagrams.
   - *Engineering Detail:* Explicitly configure German (`deu`) + English (`eng`) traineddata so umlauts (`ä, ö, ü, ß`) and the `§` character are recognized accurately; pair with OpenCV/Pillow grayscale + deskew preprocessing when scan quality varies.

@@ -18,7 +18,7 @@
    │
 5. Page Classification (PyMuPDF page-by-page triage: native_text | ocr | mixed)
    │
-6. Native Extraction / OCR (Docling/PyMuPDF + Tesseract deu+eng @ 300 DPI + PNG @ 150 DPI)
+6. Native Extraction / OCR (Docling gated by benchmark / PyMuPDF fallback + Tesseract deu+eng @ 300 DPI)
    │
 7. Layout & Table Extraction (reading order, structured JSONB cells + Markdown tables, figures)
    │
@@ -28,28 +28,35 @@
    │
 10. Embedding Generation (batch embed_documents() via EmbeddingProvider, Vector(384))
    │
-11. Database Persistence (transactional commit per stage/document + IngestionEvent trail)
+11. Database Persistence & Artifact Promotion (explicit transaction stages + atomic PNG promotion)
    │
-12. Ingestion Quality Report (page counts, OCR confidence stats, tables, warnings)
+12. Ingestion Quality Report & Temp Scratch Cleanup (page counts, OCR stats, TEMP_STORAGE_DIR purge)
 ```
 
 ---
 
 ## 2. Detailed Stage Responsibilities
 
-### Stage 1–3: Upload, Validation, Deduplication & Secure Storage
-- **Input Rules:** Uploaded PDFs are untrusted binary payloads (`docs/SECURITY_DESIGN.md`).
-- **Validation (`FILE_VALIDATION`):**
-  1. Enforce byte size limit (e.g. `<= 50 MB`) before full memory buffering.
-  2. Verify `%PDF-` magic header and open via PyMuPDF safely to reject corrupted/encrypted/bomb PDFs and strip/ignore active scripts.
-  3. Compute streaming SHA-256 hex digest (`64` lowercase hex chars validated by `validate_sha256_checksum`).
-- **Duplicate Handling:** `SourceDocument` enforces `uq_source_documents_version_checksum` on `(regulation_version_id, sha256_checksum)`. Uploading the exact byte-identical PDF to the same regulation version fails deterministically with `409 Conflict` rather than creating duplicate chunks. Re-uploading the same PDF under a *new* `RegulationVersion` succeeds independently, preserving historical regulation versions.
-- **Storage Isolation:** Server generates an immutable relative `storage_key` (e.g. `documents/{regulation_version_id}/{source_document_id}.pdf`) validated by `validate_storage_key()` (rejects absolute paths, drive prefixes, UNC paths, backslashes, `.` and `..` components). Raw `original_filename` is stored as sanitized metadata only, never used on disk.
+### Stage 1–3: Upload, Validation, Deduplication & Temporary vs. Permanent Storage
 
-### Stage 4: Metadata & Job Lifecycle Registration
-- Persist `SourceDocument` (`processing_status = "pending"`) and `IngestionJob` (`attempt_number = 1`, `status = "pending"`) + `IngestionEvent(event_type="file_validation", event_status="succeeded")`.
-- On job worker start, transition `SourceDocument.processing_status = "processing"` and `IngestionJob.status = "processing"`, recording `started_at`.
-- **Retries:** Retrying a failed document creates a **new** `IngestionJob` (`attempt_number = previous + 1`, unique on `(source_document_id, attempt_number)`) after cleaning incomplete child staging rows or within an idempotent replacement pass, preserving all historical `IngestionJob` and append-only `IngestionEvent` records.
+Storage uses three strictly separated scopes configured in `Settings`:
+
+1. **Upload Staging (`TEMP_STORAGE_DIR/uploads/{upload_uuid}.tmp`):** Stream incoming multipart upload bytes here first. Enforce size limit (`<= 50 MB`), verify `%PDF-` magic bytes and PyMuPDF header sanity, compute SHA-256 checksum, and check `uq_source_documents_version_checksum` (`(regulation_version_id, sha256_checksum)`). If any check fails (`409`/`413`/`415`/`422`), delete the `.tmp` file immediately in `finally`—nothing enters permanent storage.
+2. **Permanent Source PDF (`DOCUMENT_STORAGE_DIR/{regulation_version_id}/{source_document_id}.pdf`):** Only after validation passes and initial DB metadata (`SourceDocument`) is registered, promote the validated PDF atomically to its immutable server-generated `storage_key` (verified by `validate_storage_key()`, ignoring client `original_filename`). Re-uploading the same PDF under a *new* `RegulationVersion` gets a distinct `(regulation_version_id, source_document_id)` key so historical versions are never overwritten.
+3. **Job Scratch (`TEMP_STORAGE_DIR/jobs/{job_id}/`) vs. Permanent Page Previews (`DATA_DIR/pages/{source_document_id}/`):** Transient 300 DPI OCR raster/preprocessed images live only inside `TEMP_STORAGE_DIR/jobs/{job_id}/ocr_scratch/` and are deleted **immediately per page** after Tesseract finishes. Rendered 150 DPI PNG page previews are written first to `TEMP_STORAGE_DIR/jobs/{job_id}/pages_staging/` and promoted atomically to permanent `DATA_DIR/pages/{source_document_id}/page_{p:04d}.png` **only after derived persistence succeeds**. On job failure or cancellation, `TEMP_STORAGE_DIR/jobs/{job_id}/` is deleted cleanly.
+
+### Stage 4: Metadata, Per-Stage Transactions & Retry Recovery Strategy
+Ingestion uses **short, explicit PostgreSQL transactions** (`studyreg_app`) rather than holding one long DB lock across slow OCR/Docling/embedding calls. Crucially, **a later transaction or rollback CANNOT undo an earlier committed transaction**, so state transitions and recovery follow strict rules:
+
+1. **Transaction A (Registration):** Persist `SourceDocument(processing_status="pending")`, `IngestionJob(attempt_number=1, status="pending")`, and `IngestionEvent(FILE_VALIDATION, succeeded)` → `commit()`.
+2. **Transaction B (Job Claim):** Transition `IngestionJob(status="processing", started_at=now())` and `SourceDocument(processing_status="processing")` → `commit()`.
+3. **Off-Transaction Compute:** Run PyMuPDF triage, Docling/PyMuPDF extraction, Tesseract OCR, section/chunk construction, staging 150 DPI PNGs, and `EmbeddingProvider.embed_documents()` **outside open DB transactions**; progress `IngestionEvent` records may be committed in small milestone transactions.
+4. **Transaction C (Atomic Derived Content Commit):** Inside one transaction, delete any stale partial child artifacts (if retrying), insert all `DocumentPage`, `Section`, `Paragraph`, `Table` (`document_tables`), `Chunk`, `ChunkElement`, and `ChunkEmbedding` rows, update `SourceDocument.page_count` and `processing_status` (`"completed"` or `"partial"`), transition `IngestionJob(status="completed", completed_at=now())`, and append `IngestionEvent(COMPLETED, succeeded)` → `commit()`. Promote staged 150 DPI PNG previews into `DATA_DIR/pages/{source_document_id}/`.
+5. **Failure & Explicit Recovery (Not Cross-Transaction Rollback):**
+   - If compute or Transaction C fails, Transaction C rolls back its own uncommitted writes, **preserving earlier Transaction A/B commits intact**.
+   - A separate short **Transaction F (Failure Recording)** updates `IngestionJob(status="failed", completed_at=now(), error_code, sanitized_error_message)`, appends `IngestionEvent(FAILED, failed)`, and sets `SourceDocument(processing_status="failed")` → `commit()`. Retrieval queries ignore `failed`/`processing` documents, preventing partial visibility.
+   - Temporary scratch (`TEMP_STORAGE_DIR/jobs/{job_id}/`) and unpromoted PNGs are purged in `finally`.
+   - **Retries (`attempt_number + 1`):** Create a new `IngestionJob` preserving all previous failed jobs/events. Any previously committed derived rows for that `source_document_id` (if partial stage commits are ever introduced later) are explicitly cleaned in **reverse FK dependency order** (`chunk_embeddings` → `chunk_elements` → `chunks` → `document_tables` → `paragraphs` → `sections` → `document_pages`) before persisting the retry's clean extraction, respecting `ON DELETE RESTRICT`.
 
 ### Stage 5: Page-Level Classification (No Uniform Text Assumption)
 Never assume every page has selectable text. PyMuPDF inspects every 1-based page $p \in [1, N]$:
@@ -60,12 +67,17 @@ Never assume every page has selectable text. PyMuPDF inspects every 1-based page
   - `mixed`: selectable text combined with embedded scanned regions, diagrams, or image tables.
 
 ### Stage 6: Native Extraction, Tesseract OCR (`deu+eng`), & Page Preview Rendering
-- **Rendered Page Previews:** Regardless of extraction mode, PyMuPDF renders every page at **150 DPI** to a controlled PNG under `TEMP_STORAGE_DIR` / `DATA_DIR/pages/{source_document_id}/page_{p:04d}.png` (never serving raw PDF paths directly to browsers).
-- **Scanned / Mixed OCR:** Pages needing OCR are rasterized at **300 DPI**, preprocessed (grayscale, deskew, contrast normalization), and processed by **Tesseract OCR** with `deu+eng` traineddata so German umlauts (`ä, ö, ü, ß`) and legal `§` symbols survive cleanly.
-- **Per-Page Audit:** Persist `DocumentPage(page_number=p, extracted_text=..., extraction_method=..., extraction_metadata=...)` storing OCR mean confidence (`0–100`), DPI, image/table flags, and preview relative key. Pages with mean OCR confidence `< 70%` emit an `IngestionEvent(event_type="ocr", event_status="warning")` for admin review. Temporary high-res 300 DPI PNGs are deleted immediately after OCR to stay within the **10 GB storage budget**.
+- **Staging Page Previews:** Regardless of extraction mode, PyMuPDF renders every page at **150 DPI** into `TEMP_STORAGE_DIR/jobs/{job_id}/pages_staging/page_{p:04d}.png` and promotes them atomically to `DATA_DIR/pages/{source_document_id}/page_{p:04d}.png` only upon job completion (never serving raw PDF paths to browsers).
+- **Scanned / Mixed OCR:** Pages needing OCR are rasterized at **300 DPI** inside `TEMP_STORAGE_DIR/jobs/{job_id}/ocr_scratch/`, preprocessed (grayscale, deskew, contrast normalization), and processed by **Tesseract OCR** with `deu+eng` traineddata so German umlauts (`ä, ö, ü, ß`) and legal `§` symbols survive cleanly.
+- **Per-Page Audit & Scratch Purge:** Build `DocumentPage(page_number=p, extracted_text=..., extraction_method=..., extraction_metadata=...)` storing OCR mean confidence (`0–100`), DPI, image/table flags, and promoted preview relative key. Pages with mean OCR confidence `< 70%` emit an `IngestionEvent(event_type="ocr", event_status="warning")`. Temporary 300 DPI scratch PNGs are deleted immediately per page after OCR to stay within the **10 GB** budget.
 
-### Stage 7: Layout, Table & Diagram Extraction
-- **Docling + PyMuPDF Hybrid:** Digital/mixed pages pass through Docling to reconstruct multi-column reading order, strip repetitive headers/footers, and identify table and figure blocks cleanly.
+### Stage 7: Layout, Table & Diagram Extraction (Docling Feasibility Gate + PyMuPDF Fallback)
+- **Docling Feasibility Gate (Required Before Mandatory Adoption):** Docling is **not** assumed viable in Phase 1 until an offline benchmark on representative German/English SPO PDFs verifies on our target host (`16 GB RAM`, `NVIDIA MX330 2 GB VRAM`, `<= 10 GB` storage budget):
+  1. Peak RAM footprint leaves safe headroom alongside FastAPI + PostgreSQL 15.
+  2. Total installed Docling packages + downloaded model weights stay inside the 10 GB project budget.
+  3. 80-page ingestion runtime meets `NFR-PERF-02` (`<= 180s`).
+  4. Measurable reading-order and *Studienverlaufsplan* table fidelity improvement over the baseline extractor.
+- **Viable PyMuPDF + Tesseract Fallback:** Extraction sits behind an internal extractor interface supporting both a **Docling extractor** (when benchmark-approved) and a **first-class PyMuPDF (`fitz`) + Tesseract fallback** (using PyMuPDF block/reading-order sorting, `find_tables()`, heuristic `§`/heading detection, and Tesseract OCR for scans/figures) with zero downstream schema or RAG changes.
 - **Tables & Merged Cells (`document_tables`):** Every extracted table records:
   - `document_page_id`, `source_document_id`, optional `section_id`, `table_number`, `caption`.
   - `structured_data` (validated JSONB schema preserving `rows`, optional `headers`, `rowspan`/`colspan` `merged_cells` metadata — never assuming every table has a header row!).
@@ -84,8 +96,7 @@ Never assume every page has selectable text. PyMuPDF inspects every 1-based page
 
 ### Stage 10–12: Embedding Generation, Atomic Persistence & Quality Report
 - **Batch Embeddings:** Call `EmbeddingProvider.embed_documents()` in CPU-safe batches (`batch_size <= 32`) using the active configured provider (`intfloat/multilingual-e5-small`, `384` dimensions). Future E5 adapters prepend `"passage: "` inside `_embed_documents_raw()`.
-- **Database Persistence (`studyreg_app` role):** Save `ChunkEmbedding` rows (`model_name`, `dimensions=384`, `embedding`), update `DocumentPage.extracted_text` / `SourceDocument.page_count`, transition `SourceDocument.processing_status` (`completed` or `partial` if non-fatal page warnings occurred) and `IngestionJob.status = "completed"` (`completed_at = now()`), and commit cleanly via `db_session()`.
-- **Failure Isolation:** On unrecoverable errors, roll back partial stage writes, clean temp scratch files, transition `IngestionJob.status = "failed"` (`completed_at = now()`, `error_code`, sanitized error via `sanitize_error_message`), append `IngestionEvent(event_type="failed", event_status="failed")`, and mark `SourceDocument.processing_status = "failed"` cleanly.
+- **Database Persistence & Preview Promotion (`studyreg_app` role):** Commit derived content and terminal `completed`/`partial` state atomically in Transaction C (never holding locks across Stage 6–10 compute), then promote staged 150 DPI PNGs into `DATA_DIR/pages/{source_document_id}/` and delete `TEMP_STORAGE_DIR/jobs/{job_id}/`.
 - **Quality Report:** Aggregates `total_pages`, `native_pages`, `ocr_pages`, `mixed_pages`, `tables_extracted`, `paragraphs_extracted`, `chunks_created`, `mean_ocr_confidence`, and `low_confidence_pages` for `GET /api/v1/admin/ingestion-jobs/{job_id}`.
 
 ---

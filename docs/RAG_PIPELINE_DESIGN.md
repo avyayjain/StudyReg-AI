@@ -54,11 +54,11 @@
 ### Stage 4–5: Metadata Filtering + Dual-Path Retrieval (`PostgreSQL 15 + pgvector`)
 - **Mandatory Version Scoping:** Every retrieval SQL query joins `chunks → source_documents → regulation_versions` and filters strictly by `regulation_version_id` and `source_documents.processing_status IN ('completed', 'partial')` so historical cohorts (*PO 2019*) never contaminate active regulations (*PO 2022*).
 - **Do NOT Filter Away Source Languages Blindly:** In cross-lingual mode (`EN → DE` or `DE → EN`), pgvector semantic retrieval searches across **all** document languages within the selected `regulation_version_id` while `chunks.language` still informs language-appropriate FTS stemming!
-- **5a. PostgreSQL Full-Text Retrieval (Planned Phase 1 Migration Required):**
+- **5a. PostgreSQL Full-Text Retrieval (Planned Phase 1 Migration + Benchmark Gate):**
   - Phase 0 `chunks` table currently stores `content` and `language` without `tsv` / GIN indexes. Phase 1 must add language-aware `TSVECTOR` indexing (`to_tsvector('german', content)` / `to_tsvector('english', content)` via generated columns or expression GIN indexes) so exact German legal references (`§ 14 Abs. 2`, `ECTS`, `INF-302`) retrieve accurately alongside English queries (`websearch_to_tsquery` + `plainto_tsquery`).
-- **5b. pgvector Semantic Retrieval:**
+- **5b. pgvector Semantic Retrieval (HNSW + Benchmark Gate):**
   - Cosine similarity search over `chunk_embeddings.embedding` (`Vector(384)`) constrained to `chunk_embeddings.model_name = Settings.EMBEDDING_MODEL` (never mixing incompatible model spaces!).
-  - Phase 1 will benchmark and add a tuned `pgvector` HNSW index on `chunk_embeddings.embedding`.
+  - **Retrieval Benchmark Gate:** Both language-aware DE/EN FTS indexing and `pgvector` HNSW index tuning (`m`, `ef_construction`, `ef_search`) must be benchmarked reproducibly on the Golden Evaluation Set (Recall@5, MRR, EN↔DE cross-lingual slice, `§`/table exact match, and p95 latency) before Phase 1 retrieval is considered complete.
 
 ### Stage 6–7: Result Fusion, Context Expansion & Optional Reranking
 - **Reciprocal Rank Fusion (RRF):** Merge dense Top-$K$ ($K=25$) and lexical Top-$K$ ($K=25$) via:

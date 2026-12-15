@@ -51,13 +51,14 @@ Phase 1 implementation follows a dependency-ordered sequence grounded in the bac
    - Centralize shared error/header sanitization under `studyreg.security`, add upload/CORS/admin-auth settings, and apply Phase 1 Alembic migration adding language-aware `tsvector` + GIN indexes, pgvector HNSW index (`chunk_embeddings`), `query_logs`, and `feedback` tables.
 2. **Step 2 — Database Repositories & Storage Layer (`FR-ING-*`, `FR-RET-*`):**
    - Implement SQLAlchemy 2.x repositories (`RegulationRepository`, `DocumentRepository`, `ChunkRepository`, `IngestionJobRepository`, `TelemetryRepository`) and validated local PDF/page-PNG file storage using `validate_storage_key`.
-3. **Step 3 — Ingestion Pipeline (`FR-ING-01` to `FR-ING-06`, `FR-ING-08` to `FR-ING-10`):**
-   - Page-level classifier routing between PyMuPDF/Docling (native prose & tables) and Tesseract OCR (`deu+eng` at 300 DPI).
-   - Table-aware chunking (Markdown + structured JSONB + header repetition on split tables), figure caption/OCR indexing, 150 DPI page PNG preview generation, and async `IngestionJob` / append-only `IngestionEvent` tracking with quality diagnostics.
+3. **Step 3 — Ingestion Feasibility Benchmark & Pipeline (`FR-ING-01` to `FR-ING-06`, `FR-ING-08` to `FR-ING-10`):**
+   - Run the **Docling Feasibility Gate** benchmark (peak RAM on 16 GB host, disk footprint inside 10 GB budget, per-page latency, and extraction/table accuracy on representative mixed German/English PDFs), preserving a complete **PyMuPDF (`fitz`) + Tesseract (`deu+eng`)** extractor fallback.
+   - Implement temporary upload/scratch vs. permanent PDF & PNG promotion rules, explicit short per-stage transactions (`complete` vs. separate failure-recording commits), table-aware chunking (`structured_data` + `markdown_text` + repeated headers), figure caption/OCR indexing, and `IngestionJob` / `IngestionEvent` diagnostics + reverse-FK retry recovery.
 4. **Step 4 — Embedding & LLM Provider Adapters:**
    - Implement CPU-first local multilingual E5 adapter (`intfloat/multilingual-e5-small`, applying `"query: "` / `"passage: "` prefixes inside `_embed_*_raw`) and local/EU-hosted LLM adapters enforcing `OutboundLLMRequest` PII scrubbing.
-5. **Step 5 — Retrieval, Citation Verification & Services (`FR-RET-01` to `FR-RET-04`, `FR-GEN-01` to `FR-GEN-04`, `FR-CIT-01` to `FR-CIT-03`):**
-   - Version-scoped hybrid dense (`pgvector`) + language-aware lexical (`tsvector`) retrieval with Reciprocal Rank Fusion (RRF), optional lightweight CPU reranker, sibling `section_id` expansion, `[C1..Cn]` verification, and pre/post abstention gates.
+5. **Step 5 — Hybrid Retrieval Benchmark, Citation Verification & Services (`FR-RET-01` to `FR-RET-04`, `FR-GEN-01` to `FR-GEN-04`, `FR-CIT-01` to `FR-CIT-03`):**
+   - Implement version-scoped hybrid dense (`pgvector`) + bilingual German/English lexical (`tsvector`) retrieval with RRF fusion, optional lightweight CPU reranking, sibling `section_id` expansion, `[C1..Cn]` verification, and pre/post abstention gates.
+   - **Retrieval Index & Search Benchmark:** Reproducibly benchmark DE/EN `tsvector` + GIN expressions and `pgvector` HNSW parameters on the Golden Dataset (Recall@5, MRR, EN↔DE cross-lingual retrieval, `§`/table exact hits, and p95 latency) before marking Phase 1 retrieval complete.
 6. **Step 6 — FastAPI Domain Endpoints & Auth/Rate Guards:**
    - Expose versioned `/api/v1` REST contracts (regulations, versions, documents, page PNG previews, query/citations, feedback, token-protected admin upload & job diagnostics).
 7. **Step 7 — React Frontend & E2E Integration (`FR-UI-01` to `FR-UI-04`, `FR-ADM-01`, `NFR-*`):**
