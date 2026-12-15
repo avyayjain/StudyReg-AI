@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     SECRET_KEY: SecretStr
+    ADMIN_API_TOKEN: SecretStr | None = None
 
     # --- Database (Runtime Application Role) ----------------------------------
     DATABASE_USER: str = Field(default="studyreg_app", min_length=1)
@@ -230,11 +231,14 @@ class Settings(BaseSettings):
         "EMBEDDING_MODEL_REVISION",
         "LLM_MODEL_REVISION",
         "EU_API_BASE_URL",
+        "ADMIN_API_TOKEN",
         mode="before",
     )
     @classmethod
     def _empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
+            return None
+        if isinstance(value, SecretStr) and not value.get_secret_value().strip():
             return None
         return value
 

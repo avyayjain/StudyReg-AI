@@ -1,7 +1,7 @@
 # StudyReg AI — REST API Design & Planned Contracts
 
-- **Document Status:** Draft v1.0 (Phase 1 Backend Blueprint)
-- **Implementation Status:** In Phase 0, **only** `GET /health/live` and `GET /health/ready` exist (`src/studyreg/api/routes/health.py`). All `/api/v1/*` domain endpoints documented below are **planned Phase 1 contracts** and are not yet implemented.
+- **Document Status:** Draft v1.1 (Phase 1 Backend Blueprint)
+- **Implementation Status:** Currently implemented routes are `GET /health/live`, `GET /health/ready` (`src/studyreg/api/routes/health.py`), and `POST /api/v1/admin/documents/upload` (`src/studyreg/api/routes/documents.py`). All other `/api/v1/*` domain endpoints documented below remain **planned Phase 1 contracts** and are not yet implemented.
 - **API Consumer:** Standalone React + TypeScript + Vite + Tailwind CSS SPA (future external clients optional).
 
 ---
@@ -30,7 +30,7 @@ Existing global handlers (`src/studyreg/api/main.py`) and planned domain routes 
 | :--- | :--- | :--- | :--- |
 | **Health & Readiness** | `/health/*` | Public | **Implemented (Phase 0)** |
 | **Regulations & Versions** | `/api/v1/regulations*`, `/api/v1/versions*` | Public read / Admin write | Planned (Phase 1) |
-| **Documents & Page Previews** | `/api/v1/documents*` | Public read / Admin upload & manage | Planned (Phase 1) |
+| **Documents & Page Previews** | `/api/v1/documents*`, `/api/v1/admin/documents/upload` | Public read / Admin bearer upload & manage | **Upload implemented (`POST /api/v1/admin/documents/upload`)**; read, preview & delete remain planned |
 | **Admin Ingestion & Jobs** | `/api/v1/admin/*` | Bearer token / Admin API key | Planned (Phase 1) |
 | **Student Q&A & Citations** | `/api/v1/query`, `/api/v1/citations/*` | Public anonymous + Rate limit | Planned (Phase 1) |
 | **Feedback** | `/api/v1/feedback` | Public anonymous + Rate limit | Planned (Phase 1) |
@@ -94,20 +94,28 @@ Existing global handlers (`src/studyreg/api/main.py`) and planned domain routes 
 
 ---
 
-## 4. Document Upload, Management & Controlled Page Previews (Planned Phase 1)
+## 4. Document Upload, Management & Controlled Page Previews (Partial Phase 1)
 
-### 4.1 `POST /api/v1/admin/documents/upload`
-- **Purpose:** Upload a PDF for a `RegulationVersion`, persist raw bytes safely, create `SourceDocument` + initial `IngestionJob` (`pending`), and schedule background ingestion.
-- **Auth:** Admin Bearer token (`401`/`403`).
+### 4.1 `POST /api/v1/admin/documents/upload` *(Implemented)*
+- **Purpose:** Upload a PDF for a `RegulationVersion`, delegate staging, durable `upload_intents`, immutable PDF promotion, and Transaction A (`source_documents` + `ingestion_jobs` (`pending`) + `ingestion_events`) to `UploadOrchestrationService` without holding DB transactions open during file I/O.
+- **Auth:** Fail-closed Admin Bearer token (`Depends(require_admin)` verifying `ADMIN_API_TOKEN` in constant time):
+  - `401 Unauthorized` (`{"detail": "Request failed."}` + `WWW-Authenticate: Bearer`) when the `Authorization` header is missing, non-`Bearer`, malformed, or invalid.
+  - `503 Service Unavailable` (`{"detail": "Request failed."}`) when `ADMIN_API_TOKEN` is unset or empty.
 - **Request (`multipart/form-data`):**
-  - `file: UploadFile` (PDF binary)
+  - `file: UploadFile` (PDF binary; route reads in 64 KiB chunks into `UploadOrchestrationService`, though Starlette's multipart parser spools the incoming request body via `SpooledTemporaryFile` prior to handler invocation)
   - `regulation_version_id: UUID`
   - `language: Literal["de", "en"]`
   - `document_type: Literal["original", "translation", "appendix", "supplementary"]`
-- **Response (`202 Accepted`):** `DocumentUploadResponse` (`document_id: UUID`, `ingestion_job_id: UUID`, `sha256_checksum: str`, `processing_status: "pending"`).
-- **Validation & Errors:**
-  - Enforces max file size (e.g. `<= 50 MB`), `%PDF-` magic bytes, PDF header sanity, filename sanitization (never trusting client paths; server generates UUID `storage_key`).
-  - `404` unknown `regulation_version_id`; `409` duplicate `(regulation_version_id, sha256_checksum)`; `413` payload too large; `415` non-PDF MIME/magic bytes; `422` invalid metadata.
+- **Response (`202 Accepted`):** `DocumentUploadResponse` (`document_id: UUID`, `ingestion_job_id: UUID`, `sha256_checksum: str`, `processing_status: "pending"`). Internal fields such as `storage_key`, filesystem paths, `upload_id`, worker IDs, and leases are never returned.
+- **Validation & Error Contract (Fixed Safe Messages, Zero Internal Detail Leakage):**
+  - `UploadOrchestrationService` and `LocalDocumentStorage` enforce the configured `max_upload_bytes` cap (`<= 50 MiB` default), `%PDF-` magic header, SHA-256 checksum, and filename normalization (`Content-Type` and extension are never trusted as proof of PDF validity).
+  - `404` (`REGULATION_VERSION_NOT_FOUND`): unknown `regulation_version_id`.
+  - `409` (`DUPLICATE_DOCUMENT`): duplicate `(regulation_version_id, sha256_checksum)` or conflicting permanent target.
+  - `413` (`UPLOAD_SIZE_LIMIT_EXCEEDED`): payload exceeds configured size limit.
+  - `415` (`UNSUPPORTED_MEDIA_TYPE`): missing `%PDF-` header or invalid upload structure.
+  - `422` (`Request validation failed.` via global handler for invalid multipart fields, or `INVALID_UPLOAD_METADATA` for invalid `original_filename`).
+  - `503` (`AMBIGUOUS_COMMIT_OUTCOME` / `UPLOAD_SERVICE_UNAVAILABLE`): ambiguous Transaction A commit outcome, storage I/O/lock/configuration issue, or missing session factory.
+  - `500` (`DOCUMENT_UPLOAD_FAILED` / `"Internal server error."`): internal integrity/checksum failure or unexpected server exception.
 
 ### 4.2 `GET /api/v1/versions/{version_id}/documents` & `GET /api/v1/documents/{document_id}`
 - **Purpose:** Retrieve document metadata, page count, processing status, and language without exposing `storage_key` or server paths.

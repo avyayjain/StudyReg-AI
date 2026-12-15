@@ -1,8 +1,8 @@
 # StudyReg AI — Security, Privacy & Reliability Design
 
-- **Document Status:** Draft v1.0 (Phase 1 Backend Blueprint)
-- **Baseline Implemented in Phase 0:** Secrets/Settings guardrails, least-privilege DB role separation (`studyreg_app` vs. `studyreg_migrator`), `validate_storage_key`, `validate_sha256_checksum`, `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, and sanitized FastAPI error handlers.
-- **Planned for Phase 1:** Admin authentication guard, CORS allowlist, PDF upload inspection, request rate limiting, and telemetry/feedback redaction.
+- **Document Status:** Draft v1.1 (Phase 1 Backend Blueprint)
+- **Baseline Implemented in Phase 0 & Phase 1 Stage 2:** Secrets/Settings guardrails, fail-closed `ADMIN_API_TOKEN` bearer authentication (`require_admin`), least-privilege DB role separation (`studyreg_app` vs. `studyreg_migrator`), `validate_storage_key`, `validate_sha256_checksum`, `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, sanitized FastAPI error handlers, and safe local PDF upload orchestration/endpoint (`POST /api/v1/admin/documents/upload`).
+- **Remaining Planned for Phase 1:** CORS allowlist, PDF parsing/PyMuPDF structure isolation, request rate limiting, and telemetry/feedback redaction.
 
 ---
 
@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **Health Probes** (`/health/live`, `/health/ready`) | Public, non-sensitive payloads only | Keep public without DB credentials/diagnostics | Same |
 | **Student Read / Q&A** (`regulations`, `versions`, `documents`, `pages/*/preview`, `query`, `citations`, `feedback`) | Not yet implemented | Anonymous public read-only corpus access protected by rate limiting; strict no-write boundary on regulations/documents | Optional campus SSO / RBAC if internal draft regulations are hosted |
-| **Admin Ingestion & Management** (`/api/v1/admin/*`) | Not yet implemented | Centralized FastAPI `Depends(require_admin)` verifying constant-time Bearer token / API key (`SecretStr` from server `.env`); returns `401`/`403` otherwise | University OIDC / Shibboleth SSO with RBAC (`Student`, `Advisor`, `Admin`) |
+| **Admin Ingestion & Management** (`/api/v1/admin/*`) | Bearer auth implemented for `POST /api/v1/admin/documents/upload` | Centralized `Depends(require_admin)` (`src/studyreg/api/dependencies/admin.py`) reading app-scoped `ADMIN_API_TOKEN` (`SecretStr`, optional, no default): fails closed with `503` if unset/blank, accepts only `Authorization: Bearer <token>` via `secrets.compare_digest()`, returns `401` (`WWW-Authenticate: Bearer`) otherwise, never logs/exposes tokens, and rejects tokens in query/cookies/form fields | University OIDC / Shibboleth SSO with RBAC (`Student`, `Advisor`, `Admin`) |
 
 - **CORS Policy (Planned Phase 1):** Explicit origin allowlist in backend settings matching the React/Vite origin (`http://localhost:5173` in local dev; HTTPS origin in deployment) — never wildcard `*` on credentialed/admin endpoints.
 
@@ -35,7 +35,7 @@
 ## 3. Untrusted PDF Upload & File Storage Security
 
 Every uploaded PDF is treated as untrusted input:
-1. **Type & Size Enforcement:** Enforce configurable size limit (default `<= 50 MB`) cleanly before loading into memory; verify `%PDF-` magic bytes and valid PyMuPDF parse structure (`413` / `415` on failure). Never trust client `Content-Type` or filename extension alone.
+1. **Type & Size Enforcement:** `POST /api/v1/admin/documents/upload` reads `UploadFile` incrementally in fixed 64 KiB chunks into `UploadOrchestrationService` and closes the file stream in `finally` (note: Starlette's multipart parser spools the incoming request body into `SpooledTemporaryFile` before the route handler executes, so route chunking avoids reading the whole file into a single Python `bytes` buffer rather than preventing upstream multipart spooling). Enforce configurable size limit (`<= 50 MiB` default, `413` on excess) and `%PDF-` magic bytes (`415` on failure) inside `LocalDocumentStorage`; PyMuPDF parse inspection runs in subsequent ingestion stages. Never trust client `Content-Type` or filename extension alone.
 2. **Filename & Path Traversal Prevention:** Never construct disk paths from client `original_filename`. Generate UUID-based relative `storage_key`s (`documents/{version_id}/{doc_id}.pdf` and `pages/{doc_id}/page_{p:04d}.png`) validated through `validate_storage_key()` and enforced in PostgreSQL by `ck_source_documents_storage_key_safe`. Resolve disk paths strictly inside configured `DOCUMENT_STORAGE_DIR` / `DATA_DIR` / `TEMP_STORAGE_DIR` and verify `.resolve().is_relative_to(base_dir)`.
 3. **Active Content Isolation & Cleanup:** Disable/ignore PDF JavaScript/embedded launch actions during PyMuPDF/Docling extraction; delete scratch 300 DPI OCR images immediately in `finally` blocks to keep temp storage clean within the **10 GB** limit.
 4. **Prompt Injection Boundary:** Extracted PDF text and tables are wrapped in XML delimiters (`<regulation_context>`) with system instructions treating regulation text strictly as untrusted data.

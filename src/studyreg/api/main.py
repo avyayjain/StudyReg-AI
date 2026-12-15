@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from studyreg.api.routes import health_router
+from studyreg.api.routes import documents_router, health_router
 from studyreg.config import Settings, get_settings
 from studyreg.db import (
     create_db_engine,
@@ -96,4 +96,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(health_router)
+    app.include_router(documents_router)
     return app
