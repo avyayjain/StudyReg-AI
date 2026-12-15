@@ -31,6 +31,7 @@ class ProcessingStatus(StrEnum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     PARTIAL = "partial"
+    DEGRADED = "degraded"
     FAILED = "failed"
 
 
@@ -69,6 +70,8 @@ class IngestionEventType(StrEnum):
     CHUNK_GENERATION = "chunk_generation"
     COMPLETED = "completed"
     FAILED = "failed"
+    RECONCILIATION = "reconciliation"
+    PREVIEW_REPAIR = "preview_repair"
 
 
 class IngestionEventStatus(StrEnum):
@@ -79,3 +82,48 @@ class IngestionEventStatus(StrEnum):
     WARNING = "warning"
     FAILED = "failed"
     SKIPPED = "skipped"
+
+
+class UploadIntentStatus(StrEnum):
+    """Durable lifecycle state of a pre-registration PDF upload intent."""
+
+    PROMOTING = "promoting"
+    REGISTERED = "registered"
+    CLEANUP_PENDING = "cleanup_pending"
+    CLEANED = "cleaned"
+    FAILED = "failed"
+
+
+class QueryLanguage(StrEnum):
+    """Language classification recorded for student queries and answers."""
+
+    DE = "de"
+    EN = "en"
+    UNKNOWN = "unknown"
+
+
+class RetrievalMode(StrEnum):
+    """Retrieval execution strategy recorded on a query log."""
+
+    HYBRID = "hybrid"
+    SEMANTIC = "semantic"
+    LEXICAL = "lexical"
+    NONE = "none"
+
+
+class FeedbackRating(StrEnum):
+    """Binary helpfulness rating submitted by a user."""
+
+    HELPFUL = "helpful"
+    UNHELPFUL = "unhelpful"
+
+
+class FeedbackCategory(StrEnum):
+    """Structured category classifying user feedback on a query response."""
+
+    ACCURATE = "accurate"
+    WRONG_CITATION = "wrong_citation"
+    HALLUCINATION = "hallucination"
+    MISSING_INFO = "missing_info"
+    OCR_OR_TABLE_ERROR = "ocr_or_table_error"
+    OTHER = "other"

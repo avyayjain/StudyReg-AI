@@ -24,7 +24,8 @@ class IngestionEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint(
             "event_type IN ('file_validation', 'page_extraction', 'ocr', "
-            "'structure_extraction', 'chunk_generation', 'completed', 'failed')",
+            "'structure_extraction', 'chunk_generation', 'completed', 'failed', "
+            "'reconciliation', 'preview_repair')",
             name="event_type_valid",
         ),
         CheckConstraint(

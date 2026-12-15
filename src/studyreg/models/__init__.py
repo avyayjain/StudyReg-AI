@@ -1,6 +1,6 @@
 """Central ORM model registry for StudyReg AI.
 
-Importing this package registers all 12 SQLAlchemy models onto `Base.metadata`
+Importing this package registers all SQLAlchemy ORM models onto `Base.metadata`
 so Alembic's `env.py` discovers every table and constraint automatically.
 """
 
@@ -21,19 +21,27 @@ from studyreg.models.enums import (
     DocumentLanguage,
     DocumentType,
     ExtractionMethod,
+    FeedbackCategory,
+    FeedbackRating,
     IngestionEventStatus,
     IngestionEventType,
     IngestionJobStatus,
     ProcessingStatus,
+    QueryLanguage,
+    RetrievalMode,
+    UploadIntentStatus,
 )
+from studyreg.models.feedback import Feedback
 from studyreg.models.ingestion_event import IngestionEvent
 from studyreg.models.ingestion_job import IngestionJob
 from studyreg.models.paragraph import Paragraph
+from studyreg.models.query_log import QueryLog
 from studyreg.models.regulation import Regulation
 from studyreg.models.regulation_version import RegulationVersion
 from studyreg.models.section import Section
 from studyreg.models.source_document import SourceDocument
 from studyreg.models.table import Table
+from studyreg.models.upload_intent import UploadIntent
 
 __all__ = [
     "Base",
@@ -47,6 +55,9 @@ __all__ = [
     "DocumentPage",
     "DocumentType",
     "ExtractionMethod",
+    "Feedback",
+    "FeedbackCategory",
+    "FeedbackRating",
     "IngestionEvent",
     "IngestionEventStatus",
     "IngestionEventType",
@@ -54,10 +65,15 @@ __all__ = [
     "IngestionJobStatus",
     "Paragraph",
     "ProcessingStatus",
+    "QueryLanguage",
+    "QueryLog",
     "Regulation",
     "RegulationVersion",
+    "RetrievalMode",
     "SUPPORTED_LANGUAGES",
     "Section",
     "SourceDocument",
     "Table",
+    "UploadIntent",
+    "UploadIntentStatus",
 ]

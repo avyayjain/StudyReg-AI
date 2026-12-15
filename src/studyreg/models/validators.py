@@ -168,3 +168,130 @@ def sanitize_event_metadata(value: dict[str, Any] | None) -> dict[str, Any] | No
         return item
 
     return _clean(value)
+
+
+_DISALLOWED_TELEMETRY_KEYS: frozenset[str] = frozenset(
+    {
+        "prompt",
+        "prompts",
+        "system_prompt",
+        "messages",
+        "context",
+        "context_chunks",
+        "raw_question",
+        "question",
+        "document_text",
+        "verbatim_excerpt",
+        "full_text",
+        "content",
+    }
+)
+
+
+def build_storage_key_check_sql(column_name: str) -> str:
+    """Return PostgreSQL CHECK constraint SQL enforcing safe relative storage keys."""
+    return (
+        f"char_length({column_name}) > 0 "
+        f"AND {column_name} !~ '(^[[:space:]]|[[:space:]]$)' "
+        f"AND {column_name} !~ '[[:cntrl:]]' "
+        f"AND {column_name} !~ '\\\\' "
+        f"AND {column_name} !~ '^[A-Za-z]:' "
+        f"AND {column_name} !~ '(^/|/$|//)' "
+        f"AND {column_name} !~ '(^|/)\\.\\.?(/|$)'"
+    )
+
+
+def sanitize_scrubbed_text(
+    value: str | None,
+    *,
+    field_name: str,
+    max_length: int,
+    required: bool,
+) -> str | None:
+    """Strip, length-check, and deterministically scrub PII from user-supplied text."""
+    from studyreg.security import scrub_pii
+
+    if value is None:
+        if required:
+            raise ValueError(f"{field_name} must not be None.")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+
+    stripped = value.strip()
+    if not stripped:
+        if required:
+            raise ValueError(f"{field_name} must not be empty.")
+        return None
+    if len(stripped) > max_length:
+        raise ValueError(f"{field_name} exceeds maximum length of {max_length} characters.")
+
+    scrubbed = scrub_pii(stripped)
+    if scrubbed is None or not scrubbed.strip():
+        if required:
+            raise ValueError(f"{field_name} must not be empty.")
+        return None
+
+    normalized = scrubbed.strip()
+    if len(normalized) > max_length:
+        # Redaction placeholders can slightly lengthen near-limit strings; cap safely.
+        normalized = normalized[:max_length].rstrip()
+    return normalized
+
+
+def sanitize_retrieval_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Validate and sanitize structured retrieval telemetry without prompts or document dumps."""
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("retrieval_metadata must be a JSON object when provided.")
+
+    def _check_keys(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for key, item in obj.items():
+                if str(key).lower() in _DISALLOWED_TELEMETRY_KEYS:
+                    raise ValueError(
+                        f"retrieval_metadata must not store disallowed raw key {key!r}."
+                    )
+                _check_keys(item)
+        elif isinstance(obj, list):
+            for item in obj:
+                _check_keys(item)
+
+    def _scrub_values(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {k: _scrub_values(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_scrub_values(item) for item in obj]
+        if isinstance(obj, str):
+            from studyreg.security import scrub_pii
+
+            return scrub_pii(obj)
+        return obj
+
+    _check_keys(metadata)
+    sanitized = sanitize_event_metadata(metadata)
+    return _scrub_values(sanitized)
+
+
+def validate_optional_worker_id(value: str | None) -> str | None:
+    """Validate optional worker identifier (None or non-blank <= 128 chars)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("worker_id must be a non-empty string when provided.")
+    normalized = value.strip()
+    if len(normalized) > 128:
+        raise ValueError("worker_id must not exceed 128 characters.")
+    return normalized
+
+
+def validate_non_negative_int(value: int | None, *, field_name: str, required: bool) -> int | None:
+    """Validate non-boolean non-negative integers for counts and latency metrics."""
+    if value is None:
+        if required:
+            raise ValueError(f"{field_name} must not be None.")
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer.")
+    return value

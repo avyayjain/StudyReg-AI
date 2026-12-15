@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -16,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from studyreg.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -58,6 +59,8 @@ class Chunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_chunks_section_id", "section_id"),
         Index("ix_chunks_language", "language"),
         Index("ix_chunks_page_range", "source_document_id", "page_start", "page_end"),
+        Index("ix_chunks_search_vector_de", "search_vector_de", postgresql_using="gin"),
+        Index("ix_chunks_search_vector_en", "search_vector_en", postgresql_using="gin"),
     )
 
     source_document_id: Mapped[uuid.UUID] = mapped_column(
@@ -73,6 +76,16 @@ class Chunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     page_end: Mapped[int] = mapped_column(Integer, nullable=False)
     token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_metadata: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB, nullable=True)
+    search_vector_de: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('german'::regconfig, content)", persisted=True),
+        nullable=False,
+    )
+    search_vector_en: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english'::regconfig, content)", persisted=True),
+        nullable=False,
+    )
 
     source_document: Mapped[SourceDocument] = relationship(
         "SourceDocument",

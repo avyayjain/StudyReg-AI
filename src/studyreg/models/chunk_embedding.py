@@ -7,8 +7,8 @@ Vector dimension strategy:
 - Future models with different dimensions (e.g. 768 or 1024) should use dedicated
   dimension-specific tables or partial expression-indexed storage rather than mixing
   dimensions inside a single typed `Vector(384)` column.
-- Vector similarity indexes (HNSW / IVFFlat) are intentionally deferred until
-  Phase 1 retrieval benchmarking.
+- Phase 1 adds an HNSW cosine index (`vector_cosine_ops`) to `embedding`
+  while keeping the fixed `Vector(384)` column geometry unchanged.
 """
 
 from __future__ import annotations
@@ -56,6 +56,13 @@ class ChunkEmbedding(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         ),
         Index("ix_chunk_embeddings_chunk_id", "chunk_id"),
         Index("ix_chunk_embeddings_model_name", "model_name"),
+        Index(
+            "ix_chunk_embeddings_embedding_hnsw_cosine",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     chunk_id: Mapped[uuid.UUID] = mapped_column(

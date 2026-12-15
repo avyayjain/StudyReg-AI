@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from studyreg.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from studyreg.models.enums import IngestionJobStatus
-from studyreg.models.validators import sanitize_error_message
+from studyreg.models.validators import sanitize_error_message, validate_optional_worker_id
 
 if TYPE_CHECKING:
     from studyreg.models.ingestion_event import IngestionEvent
@@ -51,8 +51,13 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "started_at IS NULL OR completed_at IS NULL OR completed_at >= started_at",
             name="completion_not_before_start",
         ),
+        CheckConstraint(
+            "worker_id IS NULL OR char_length(btrim(worker_id)) > 0",
+            name="worker_id_non_blank",
+        ),
         Index("ix_ingestion_jobs_source_document_id", "source_document_id"),
         Index("ix_ingestion_jobs_status", "status"),
+        Index("ix_ingestion_jobs_status_lease_expires", "status", "lease_expires_at"),
     )
 
     source_document_id: Mapped[uuid.UUID] = mapped_column(
@@ -75,6 +80,11 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=1,
         server_default=text("1"),
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     source_document: Mapped[SourceDocument] = relationship("SourceDocument")
@@ -117,6 +127,10 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError("attempt_number must be a positive integer.")
         return value
+
+    @validates("worker_id")
+    def _validate_worker_id(self, _key: str, value: str | None) -> str | None:
+        return validate_optional_worker_id(value)
 
     @validates("sanitized_error_message")
     def _validate_sanitized_error_message(self, _key: str, value: str | None) -> str | None:

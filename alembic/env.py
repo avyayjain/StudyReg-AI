@@ -48,6 +48,8 @@ def build_migration_engine(settings: Settings) -> Engine:
         migration_url,
         poolclass=pool.NullPool,
         echo=False,
+        # Keep default_schema_name='public' so Alembic reflects schema='studyreg' explicitly.
+        connect_args={"options": "-csearch_path=public"},
     )
 
 

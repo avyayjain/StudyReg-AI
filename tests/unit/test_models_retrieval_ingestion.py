@@ -35,8 +35,8 @@ from studyreg.models import (
 pytestmark = pytest.mark.unit
 
 
-def test_all_twelve_tables_registered_and_fks_use_restrict() -> None:
-    """All 12 models register under schema 'studyreg' with RESTRICT deletion across all FKs."""
+def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
+    """All 15 models register under schema 'studyreg' with RESTRICT deletion across all FKs."""
     configure_mappers()
 
     expected = {
@@ -52,6 +52,9 @@ def test_all_twelve_tables_registered_and_fks_use_restrict() -> None:
         f"{DEFAULT_APPLICATION_SCHEMA}.chunk_embeddings",
         f"{DEFAULT_APPLICATION_SCHEMA}.ingestion_jobs",
         f"{DEFAULT_APPLICATION_SCHEMA}.ingestion_events",
+        f"{DEFAULT_APPLICATION_SCHEMA}.upload_intents",
+        f"{DEFAULT_APPLICATION_SCHEMA}.query_logs",
+        f"{DEFAULT_APPLICATION_SCHEMA}.feedback",
     }
     assert set(Base.metadata.tables.keys()) == expected
 
@@ -285,11 +288,13 @@ def test_chunk_embedding_vector_dimensions_uniqueness_and_no_vector_index() -> N
     uqs = {c.name for c in ChunkEmbedding.__table__.constraints if isinstance(c, UniqueConstraint)}
     assert "uq_chunk_embeddings_chunk_model" in uqs
 
-    # Verify NO vector index (hnsw/ivfflat) is defined yet
-    for idx in ChunkEmbedding.__table__.indexes:
-        assert "hnsw" not in idx.name.lower()
-        assert "ivfflat" not in idx.name.lower()
-        assert "postgresql_using" not in idx.dialect_options.get("postgresql", {})
+    # Verify Phase 1 HNSW vector cosine index is registered on embedding column.
+    hnsw_indexes = {
+        idx.name: idx
+        for idx in ChunkEmbedding.__table__.indexes
+        if idx.dialect_options.get("postgresql", {}).get("using") == "hnsw"
+    }
+    assert "ix_chunk_embeddings_embedding_hnsw_cosine" in hnsw_indexes
 
     # Wrong dimensions or vector length rejected
     with pytest.raises(ValueError, match="dimensions=384"):
@@ -388,11 +393,11 @@ def test_ingestion_event_append_only_jsonb_and_sanitization() -> None:
     assert event.event_metadata["page_number"] == 12
 
 
-def test_all_twelve_models_compile_postgresql_ddl_cleanly() -> None:
-    """In-memory PostgreSQL DDL compilation succeeds for all 12 tables and indexes."""
+def test_all_fifteen_models_compile_postgresql_ddl_cleanly() -> None:
+    """In-memory PostgreSQL DDL compilation succeeds for all 15 tables and indexes."""
     dialect = postgresql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 12
+    assert len(tables) == 15
 
     for table in tables:
         ddl = str(CreateTable(table).compile(dialect=dialect))

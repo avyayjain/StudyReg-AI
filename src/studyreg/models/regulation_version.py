@@ -25,6 +25,7 @@ from studyreg.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 if TYPE_CHECKING:
     from studyreg.models.regulation import Regulation
     from studyreg.models.source_document import SourceDocument
+    from studyreg.models.upload_intent import UploadIntent
 
 
 class RegulationVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -73,6 +74,11 @@ class RegulationVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     source_documents: Mapped[list[SourceDocument]] = relationship(
         "SourceDocument",
+        back_populates="regulation_version",
+        passive_deletes=True,
+    )
+    upload_intents: Mapped[list[UploadIntent]] = relationship(
+        "UploadIntent",
         back_populates="regulation_version",
         passive_deletes=True,
     )

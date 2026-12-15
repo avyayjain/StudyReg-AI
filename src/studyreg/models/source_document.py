@@ -22,7 +22,11 @@ from studyreg.models.enums import (
     DocumentType,
     ProcessingStatus,
 )
-from studyreg.models.validators import validate_sha256_checksum, validate_storage_key
+from studyreg.models.validators import (
+    build_storage_key_check_sql,
+    validate_sha256_checksum,
+    validate_storage_key,
+)
 
 if TYPE_CHECKING:
     from studyreg.models.document_page import DocumentPage
@@ -57,17 +61,12 @@ class SourceDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="document_type_valid",
         ),
         CheckConstraint(
-            "processing_status IN ('pending', 'processing', 'completed', 'partial', 'failed')",
+            "processing_status IN ('pending', 'processing', 'completed', "
+            "'partial', 'degraded', 'failed')",
             name="processing_status_valid",
         ),
         CheckConstraint(
-            "char_length(storage_key) > 0 "
-            "AND storage_key !~ '(^[[:space:]]|[[:space:]]$)' "
-            "AND storage_key !~ '[[:cntrl:]]' "
-            "AND storage_key !~ '\\\\' "
-            "AND storage_key !~ '^[A-Za-z]:' "
-            "AND storage_key !~ '(^/|/$|//)' "
-            "AND storage_key !~ '(^|/)\\.\\.?(/|$)'",
+            build_storage_key_check_sql("storage_key"),
             name="storage_key_safe",
         ),
         Index("ix_source_documents_regulation_version_id", "regulation_version_id"),
