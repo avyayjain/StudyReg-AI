@@ -61,3 +61,27 @@ class RegistrationIntegrityError(ServiceError):
         error_code: str = "REGISTRATION_INTEGRITY_ERROR",
     ) -> None:
         super().__init__(message, error_code=error_code)
+
+
+class UploadOrchestrationError(ServiceError):
+    """Raised when end-to-end upload orchestration fails after sanitization."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "UPLOAD_ORCHESTRATION_ERROR",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
+
+
+class AmbiguousRegistrationError(UploadOrchestrationError):
+    """Raised when Transaction A commit outcome remains ambiguous after recovery."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "AMBIGUOUS_COMMIT_OUTCOME",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
