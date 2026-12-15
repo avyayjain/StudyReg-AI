@@ -187,6 +187,9 @@ def test_mock_factories_and_optional_revision_and_endpoint_validation() -> None:
     assert cfg.LLM_MODEL_REVISION == "v1.0-cpu"
     assert cfg.EU_API_BASE_URL == "https://eu.api.example.org/v1"
 
+    cfg_with_port = _make_settings(EU_API_BASE_URL="https://eu.api.example.org:8443/v1")
+    assert cfg_with_port.EU_API_BASE_URL == "https://eu.api.example.org:8443/v1"
+
     emb_a = create_embedding_provider(cfg)
     emb_b = create_embedding_provider(cfg)
     assert isinstance(emb_a, MockEmbeddingProvider)
@@ -200,14 +203,40 @@ def test_mock_factories_and_optional_revision_and_endpoint_validation() -> None:
     assert isinstance(llm_a, MockLLMClient)
     assert llm_a is not llm_b
 
-    for bad_url in (
-        "http://eu.api.example.org/v1",
-        "https://user:pass@eu.api.example.org/v1",
-        "https://eu.api.example.org/v1?api_key=secret",
-        "https://eu.api.example.org/v1#frag",
-    ):
-        with pytest.raises(ValidationError, match="EU_API_BASE_URL"):
-            _make_settings(EU_API_BASE_URL=bad_url)
+
+@pytest.mark.parametrize(
+    "bad_url,sensitive_token",
+    [
+        ("http://eu.api.example.org/v1", "http://eu.api.example.org/v1"),
+        ("https:///v1", "https:///v1"),
+        ("https://:8443/v1", "https://:8443/v1"),
+        ("https://eu api.example.org/v1", "eu api.example.org"),
+        ("https://eu.api\t.example.org/v1", "example.org"),
+        ("https://eu.api\x00.example.org/v1", "example.org"),
+        ("https://eu.api.example.org:abc/v1", ":abc"),
+        ("https://eu.api.example.org:/v1", "example.org:/v1"),
+        ("https://eu.api.example.org:0/v1", ":0/v1"),
+        ("https://eu.api.example.org:65536/v1", ":65536"),
+        ("https://eu.api.example.org:99999/v1", ":99999"),
+        ("https://user:TopSecretPass99@eu.api.example.org/v1", "TopSecretPass99"),
+        ("https://user@eu.api.example.org/v1", "user@"),
+        ("https://eu.api.example.org/v1?api_key=SecretKey123", "SecretKey123"),
+        ("https://eu.api.example.org/v1?", "example.org/v1?"),
+        ("https://eu.api.example.org/v1#SecretFrag", "SecretFrag"),
+        ("https://eu.api.example.org/v1#", "example.org/v1#"),
+    ],
+)
+def test_eu_api_base_url_strict_validation_and_error_redaction(
+    bad_url: str,
+    sensitive_token: str,
+) -> None:
+    """Malformed, non-HTTPS, credential-bearing, or bad-port URLs fail without leaking input."""
+    with pytest.raises(ValidationError, match="EU_API_BASE_URL") as exc_info:
+        _make_settings(EU_API_BASE_URL=bad_url)
+
+    rendered = str(exc_info.value)
+    assert bad_url not in rendered
+    assert sensitive_token not in rendered
 
 
 def test_provider_modules_are_import_safe_and_errors_redact_secrets() -> None:

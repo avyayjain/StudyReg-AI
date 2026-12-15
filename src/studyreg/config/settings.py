@@ -54,6 +54,7 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
         str_strip_whitespace=True,
+        hide_input_in_errors=True,
     )
 
     # --- Application ----------------------------------------------------------
@@ -102,7 +103,7 @@ class Settings(BaseSettings):
         gt=0.0,
         le=MAX_PROVIDER_TIMEOUT_SECONDS,
     )
-    EU_API_BASE_URL: str | None = None
+    EU_API_BASE_URL: str | None = Field(default=None, repr=False)
 
     # --- Storage Paths --------------------------------------------------------
     DATA_DIR: Path = Field(default=Path("./data"))
@@ -228,18 +229,63 @@ class Settings(BaseSettings):
             raise ValueError("Mock providers must not be configured when APP_ENV is 'production'.")
 
         if self.EU_API_BASE_URL is not None:
-            parts = urlsplit(self.EU_API_BASE_URL)
+            raw_url = self.EU_API_BASE_URL
+            if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_url):
+                raise ValueError(
+                    "EU_API_BASE_URL must not contain whitespace or control characters."
+                )
+            if "?" in raw_url or "#" in raw_url:
+                raise ValueError("EU_API_BASE_URL must not contain query parameters or fragments.")
+
+            try:
+                parts = urlsplit(raw_url)
+            except ValueError as exc:
+                raise ValueError("EU_API_BASE_URL must be a valid https:// URL.") from exc
+
+            netloc = parts.netloc
             if (
                 parts.scheme.lower() != "https"
-                or not parts.netloc
-                or "@" in parts.netloc
+                or not netloc
+                or "@" in netloc
+                or parts.username is not None
+                or parts.password is not None
                 or parts.query
                 or parts.fragment
             ):
                 raise ValueError(
-                    "EU_API_BASE_URL must be an https:// endpoint without "
+                    "EU_API_BASE_URL must be a clean https:// endpoint without "
                     "embedded credentials, query parameters, or fragments."
                 )
+
+            hostname = parts.hostname
+            if not hostname or hostname.startswith(".") or ".." in hostname:
+                raise ValueError("EU_API_BASE_URL must include a valid non-empty hostname.")
+
+            if netloc.startswith("["):
+                closing = netloc.find("]")
+                if closing == -1:
+                    raise ValueError("EU_API_BASE_URL contains a malformed IPv6 host.")
+                remainder = netloc[closing + 1 :]
+                if remainder:
+                    if not remainder.startswith(":"):
+                        raise ValueError("EU_API_BASE_URL contains an invalid host/port.")
+                    port_str = remainder[1:]
+                    if not port_str or not port_str.isascii() or not port_str.isdigit():
+                        raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+            elif ":" in netloc:
+                _, port_str = netloc.split(":", 1)
+                if not port_str or not port_str.isascii() or not port_str.isdigit():
+                    raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+
+            try:
+                port = parts.port
+            except ValueError as exc:
+                raise ValueError(
+                    "EU_API_BASE_URL port must be an integer between 1 and 65535."
+                ) from exc
+
+            if port is not None and not (1 <= port <= 65535):
+                raise ValueError("EU_API_BASE_URL port must be between 1 and 65535.")
 
         return self
 
