@@ -12,7 +12,7 @@
 | **Backend Language & Runtime** | **Python 3.11** (`>=3.11,<3.13`) | Phase 0 (Implemented) | PDF parsing, OCR, FastAPI backend, database persistence, retrieval, and future LangGraph orchestration |
 | **Backend API** | **FastAPI + Pydantic v2 + Uvicorn** | Phase 0 (`/health/*`), Phase 1 (Domain REST APIs) | Typed REST APIs, request/response validation, centralized auth & CORS, background ingestion triggers |
 | **Frontend UI** | **React + TypeScript + Vite + Tailwind CSS** | Phase 0 (Aligned), Phase 1 (MVP UI Planned) | Standalone SPA for student chat, program/version filtering, citation & PDF preview inspector, feedback, and admin ingestion views over REST |
-| **Database & Vector Store** | **PostgreSQL 15 + `pgvector`** | Phase 0 (Implemented) | Single ACID store for document metadata, chunks, `Vector(384)` storage, German `tsvector` FTS, job state, and query telemetry |
+| **Database & Vector Store** | **PostgreSQL 15 + `pgvector`** | Phase 0 (Implemented) | Single ACID store for document metadata, chunks, `Vector(384)` storage, language-aware DE/EN `tsvector` FTS, job state, and query telemetry |
 | **PDF Inspection & Rendering** | **PyMuPDF (`fitz`)** | Phase 1 (MVP) | Fast page classification (text vs. scanned vs. hybrid), rasterization at 300 DPI for OCR, and 150 DPI page preview PNGs |
 | **Layout & Table Parsing** | **Docling** | Phase 1 (MVP) | Deep layout analysis, multi-column reading order, heading hierarchy, and structured Markdown/HTML table extraction |
 | **OCR Engine** | **Tesseract OCR (`deu` + `eng`)** | Phase 1 (MVP) | Offline optical character recognition for scanned pages, stamped annexes, and rasterized diagram text |
@@ -45,7 +45,7 @@
 - **Why chosen over a separate Vector DB (Qdrant/Pinecone/Weaviate) + Elasticsearch:**
   1. **Relational Integrity + Vector Search in One Transaction:** Deleting or replacing an obsolete *Prüfungsordnung* atomically removes its metadata, chunks, and vectors without distributed sync drift.
   2. **Strict Metadata Pre-Filtering:** Filtering `WHERE program_name = ... AND version_label = ...` before or alongside HNSW vector scan guarantees zero cross-program leakage.
-  3. **Built-in German Lexical Search:** PostgreSQL's native `to_tsvector('german', ...)` + `GIN` index handles exact legal references (`§ 15`, `ECTS`, `INF-201`) alongside `pgvector` cosine distance—delivering true hybrid search without deploying Elasticsearch.
+  3. **Built-in German/English Lexical Search:** Language-aware PostgreSQL `to_tsvector('german' / 'english', ...)` + `GIN` indexes (added and benchmarked in Phase 1) handle exact legal references (`§ 15`, `ECTS`, `INF-201`) and English queries alongside `pgvector` cosine distance—delivering hybrid search without deploying Elasticsearch.
   4. **Zero Extra Infrastructure for MVP Jobs/Telemetry:** A simple `ingestion_jobs` table and `query_logs` table remove the need for Redis + Celery in Phase 1.
 
 ### 2.5 PyMuPDF + Docling + Tesseract OCR (Hybrid Multimodal PDF Stack)

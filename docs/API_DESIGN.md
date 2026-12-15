@@ -164,7 +164,7 @@ Existing global handlers (`src/studyreg/api/main.py`) and planned domain routes 
   - `abstention_reason: str | None`
   - `answer_language: Literal["de", "en"]`
   - `regulation_scope: RegulationScopeSummary` (`regulation_title`, `version_label`, `effective_date`)
-  - `citations: list[VerifiedCitation]` (`citation_tag`, `chunk_id`, `document_id`, `document_title`, `section_path`, `page_start`, `page_end`, `extraction_methods`, `verbatim_excerpt`, `page_preview_url`)
+  - `citations: list[VerifiedCitation]` (`citation_tag`, `chunk_id`, `document_id`, `document_title`, `section_path`, `page_start`, `page_end`, `extraction_methods`, `verbatim_excerpt`, `page_image_url`, `page_preview_available`)
   - `disclaimer: str`
 - **Validation & Errors:** `404` unknown `regulation_version_id`; `422` blank/oversized question or invalid history; `429` rate limit exceeded; `503` DB/provider unavailable; `504` LLM/embedding timeout (`ProviderTimeoutError`). Raw internal exceptions or PII never appear in error payloads.
 
@@ -172,7 +172,7 @@ Existing global handlers (`src/studyreg/api/main.py`) and planned domain routes 
 - **Purpose:** Fetch full verifiable source provenance for a single citation (`chunk`, linked `chunk_elements` paragraphs and structured tables, `section_path`, page range, and preview URL).
 - **Auth:** Public + rate limit.
 - **Request:** Path `chunk_id: UUID`.
-- **Response (`200 OK`):** `CitationDetailResponse` (`chunk_id`, `source_document_id`, `document_title`, `version_label`, `section_path`, `page_start`, `page_end`, `paragraphs: list[VerbatimParagraph]`, `tables: list[StructuredTableEvidence]`, `page_preview_urls: list[str]`).
+- **Response (`200 OK`):** `CitationDetailResponse` (`chunk_id`, `source_document_id`, `document_title`, `version_label`, `section_path`, `page_start`, `page_end`, `paragraphs: list[VerbatimParagraph]`, `tables: list[StructuredTableEvidence]`, `page_image_urls: list[str]`).
 - **Errors:** `404` chunk not found, `422` invalid UUID.
 
 ### 6.3 `POST /api/v1/feedback`
