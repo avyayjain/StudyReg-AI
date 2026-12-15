@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +17,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
 
 VALID_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
+SCHEMA_EMBEDDING_DIMENSIONS = 384
+MAX_EMBEDDING_DIMENSIONS = 4096
+MAX_PROVIDER_TIMEOUT_SECONDS = 300.0
 IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 PLACEHOLDER_SUBSTRINGS = (
     "change_me",
@@ -77,10 +82,27 @@ class Settings(BaseSettings):
     # --- AI Providers ---------------------------------------------------------
     EMBEDDING_PROVIDER: Literal["mock", "eu_api", "local"] = "local"
     EMBEDDING_MODEL: str = Field(default="intfloat/multilingual-e5-small", min_length=1)
-    EMBEDDING_DIMENSIONS: int = Field(default=384, gt=0)
+    EMBEDDING_MODEL_REVISION: str | None = None
+    EMBEDDING_DIMENSIONS: int = Field(
+        default=SCHEMA_EMBEDDING_DIMENSIONS,
+        gt=0,
+        le=MAX_EMBEDDING_DIMENSIONS,
+    )
+    EMBEDDING_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        le=MAX_PROVIDER_TIMEOUT_SECONDS,
+    )
 
     LLM_PROVIDER: Literal["mock", "eu_api", "local"] = "local"
     LLM_MODEL: str = Field(default="local-cpu-placeholder", min_length=1)
+    LLM_MODEL_REVISION: str | None = None
+    LLM_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        le=MAX_PROVIDER_TIMEOUT_SECONDS,
+    )
+    EU_API_BASE_URL: str | None = None
 
     # --- Storage Paths --------------------------------------------------------
     DATA_DIR: Path = Field(default=Path("./data"))
@@ -96,6 +118,27 @@ class Settings(BaseSettings):
     def _normalize_enum_strings(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+    @field_validator(
+        "EMBEDDING_MODEL_REVISION",
+        "LLM_MODEL_REVISION",
+        "EU_API_BASE_URL",
+        mode="before",
+    )
+    @classmethod
+    def _empty_string_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("EMBEDDING_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", mode="before")
+    @classmethod
+    def _validate_finite_timeout_input(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Provider timeout must be a positive number, not a boolean.")
+        if isinstance(value, (int, float)) and not math.isfinite(float(value)):
+            raise ValueError("Provider timeout must be a finite number.")
         return value
 
     @field_validator("LOG_LEVEL", mode="before")
@@ -165,6 +208,39 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DB_POOL_SIZE + DB_MAX_OVERFLOW must not exceed 10 connections per process."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_provider_settings(self) -> Settings:
+        if (
+            self.EMBEDDING_PROVIDER != "mock"
+            and self.EMBEDDING_DIMENSIONS != SCHEMA_EMBEDDING_DIMENSIONS
+        ):
+            raise ValueError(
+                f"EMBEDDING_DIMENSIONS must equal {SCHEMA_EMBEDDING_DIMENSIONS} "
+                f"(database schema Vector({SCHEMA_EMBEDDING_DIMENSIONS})) "
+                f"when EMBEDDING_PROVIDER is '{self.EMBEDDING_PROVIDER}'."
+            )
+
+        if self.APP_ENV == "production" and (
+            self.EMBEDDING_PROVIDER == "mock" or self.LLM_PROVIDER == "mock"
+        ):
+            raise ValueError("Mock providers must not be configured when APP_ENV is 'production'.")
+
+        if self.EU_API_BASE_URL is not None:
+            parts = urlsplit(self.EU_API_BASE_URL)
+            if (
+                parts.scheme.lower() != "https"
+                or not parts.netloc
+                or "@" in parts.netloc
+                or parts.query
+                or parts.fragment
+            ):
+                raise ValueError(
+                    "EU_API_BASE_URL must be an https:// endpoint without "
+                    "embedded credentials, query parameters, or fragments."
+                )
+
         return self
 
     def get_sqlalchemy_url(self, *, for_migration: bool = False) -> URL:

@@ -100,3 +100,45 @@ No single PDF library handles all four StudyReg AI document traits (prose, table
 | **Kubernetes (K8s)** | Over-engineered for a single-institution or pilot deployment; Docker Compose suffices until multi-university HA is required. |
 | **Celery + RabbitMQ/Redis (MVP)** | Overkill for infrequent admin PDF uploads; a PostgreSQL-backed job queue + worker loop suffices in Phase 1. |
 | **Fine-Tuning LLMs on Regulations** | Regulations change via *Änderungssatzungen* and require exact verbatim traceability; RAG + structured ingestion is far safer, cheaper, and instantaneously updatable. |
+
+---
+
+## 4. Phase 0 Provider Readiness & Adapter Contracts (Implemented vs. Planned)
+
+### 4.1 Supported Provider Identifiers & Selection Status
+
+Centralized `Settings` (`src/studyreg/config/settings.py`) normalizes and validates both `EMBEDDING_PROVIDER` and `LLM_PROVIDER` against three explicit identifiers (`"mock"`, `"local"`, `"eu_api"`):
+
+| Provider ID | Status in Phase 0 | Runtime & Network Behavior | Production Policy |
+| :--- | :--- | :--- | :--- |
+| **`mock`** | **Implemented** (`MockEmbeddingProvider`, `MockLLMClient`) | Fully offline, deterministic test doubles; zero network calls or model weights | Explicitly **rejected** when `APP_ENV="production"` |
+| **`local`** | **Deferred to Phase 1** | Factory raises `ProviderConfigurationError` (`PROVIDER_NOT_IMPLEMENTED`) | No silent fallback to `mock` |
+| **`eu_api`** | **Deferred to Phase 1** | Factory raises `ProviderConfigurationError` (`PROVIDER_NOT_IMPLEMENTED`) | No silent fallback to `mock` |
+
+- Any empty or unknown provider identifier fails validation (`Settings` raises `ValidationError`; factories raise `ProviderConfigurationError` with `MISSING_PROVIDER_CONFIGURATION` or `UNSUPPORTED_PROVIDER`).
+- Factories (`create_embedding_provider(settings)` and `create_llm_client(settings)`) instantiate fresh provider instances per call without import-time network I/O, model loading, or hidden global singletons.
+
+### 4.2 Embedding Adapter Readiness & Multilingual E5 Strategy
+
+- **Contract (`EmbeddingProvider` / `BaseEmbeddingProvider`):** Exposes separate `embed_query(query)` and `embed_documents(texts)` methods plus `provider_id`, `model_id`, and `dimensions`. Outputs are validated for exact length and finite float values (`EmbeddingValidationError`).
+- **Multilingual E5 Prefix Responsibility:** Generic contracts do **not** hardcode model prefixes. Future E5 adapters (`intfloat/multilingual-e5-small`) will apply `"query: "` inside `_embed_query_raw()` and `"passage: "` inside `_embed_documents_raw()` cleanly behind `BaseEmbeddingProvider`.
+- **Database Schema Alignment (`Vector(384)`):** `studyreg.chunk_embeddings.embedding` is locked at `Vector(384)` (`DEFAULT_EMBEDDING_DIMENSIONS = 384`). For non-`mock` providers (`local`, `eu_api`), `Settings` and `create_embedding_provider()` strictly reject any `EMBEDDING_DIMENSIONS != 384`.
+- **Model Identifier & Revision Pinning:** `EMBEDDING_MODEL` defaults to `intfloat/multilingual-e5-small`; optional `EMBEDDING_MODEL_REVISION` allows future adapters to pin an exact Hugging Face commit SHA or model revision tag for deterministic re-indexing.
+
+### 4.3 LLM Adapter Readiness & Security Boundaries
+
+- **Contract (`LLMClient`):** Accepts a frozen Pydantic v2 `LLMGenerationRequest` (`system_prompt`, ordered `messages`, retrieved `context_chunks`, `temperature`, `max_tokens`, `timeout_seconds`, `stop_sequences`) and returns `LLMGenerationResponse` (`text`, `provider_id`, `model_id`, `finish_reason`, optional `TokenUsage`).
+- **Mandatory External PII Boundary:** External adapters (`eu_api`) must transform internal `LLMGenerationRequest` instances through `prepare_outbound_llm_request()` (`OutboundLLMRequest`) before network transmission so student `user` messages are deterministically scrubbed via `scrub_pii()` while original questions, `system_prompt`, `system`/`assistant` turns, and retrieved official regulation `context_chunks` remain unmodified.
+- **Model Revision & Endpoint Settings:** `LLM_MODEL_REVISION` supports pinning exact quantization/tag revisions; `EU_API_BASE_URL` (optional) requires an `https://` endpoint without embedded credentials, query parameters, or fragments. No API keys or external URLs are stored in defaults or `.env.example`.
+
+### 4.4 Timeout & Error-Handling Strategy
+
+- **Centralized Timeout Bounds:** `EMBEDDING_TIMEOUT_SECONDS` and `LLM_TIMEOUT_SECONDS` both default to `30.0` seconds and must be finite numbers in `(0, 300.0]`, validated in `Settings` and defensively in factories (`INVALID_TIMEOUT`).
+- **Exception Hierarchy & Redaction:** Future `local` and `eu_api` adapters must translate network/runtime timeouts into `ProviderTimeoutError`, malformed outputs/execution failures into `ProviderExecutionError`, and misconfiguration into `ProviderConfigurationError`. All `ProviderError` messages pass through `_scrub_provider_message()`, stripping URL credentials, query parameters, authorization headers, filesystem paths, and student PII, while outbound scrub failures suppress raw exception chaining (`from None`).
+
+### 4.5 Open Decisions Deferred to Phase 1
+
+1. **Concrete EU API Vendor & Data Residency:** Select a GDPR-compliant EU endpoint (for example, EU-hosted Mistral or Azure OpenAI EU) and credential injection strategy outside `.env.example`.
+2. **Local CPU / Low-VRAM LLM Runtime:** Benchmark lightweight quantized models (e.g., `llama.cpp` / `Ollama` CPU-first models) within the workstation constraints (16 GB RAM, NVIDIA MX330 2 GB VRAM, 10 GB total AI storage budget).
+3. **Retry, Backoff & Circuit-Breaking Policy:** Define bounded idempotent retries for transient `ProviderTimeoutError` / HTTP 429 responses without breaching interactive query latency budgets.
+4. **Future Dimension Migration Strategy:** Define dedicated dimension-specific tables or migration scripts if models other than 384 dimensions (`Vector(384)`) are adopted post-MVP.
