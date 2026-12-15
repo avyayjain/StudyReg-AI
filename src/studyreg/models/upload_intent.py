@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
@@ -31,8 +32,30 @@ if TYPE_CHECKING:
     from studyreg.models.regulation_version import RegulationVersion
 
 
+LEASED_UPLOAD_INTENT_STATUSES: frozenset[str] = frozenset(
+    {
+        UploadIntentStatus.PROMOTING.value,
+        UploadIntentStatus.CLEANUP_PENDING.value,
+    }
+)
+UNLEASED_UPLOAD_INTENT_STATUSES: frozenset[str] = frozenset(
+    {
+        UploadIntentStatus.REGISTERED.value,
+        UploadIntentStatus.CLEANED.value,
+        UploadIntentStatus.FAILED.value,
+    }
+)
+
+
 class UploadIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Durable intent written before promoting an uploaded PDF into permanent storage."""
+    """Durable intent written before promoting an uploaded PDF into permanent storage.
+
+    Lease lifecycle invariants:
+    - Active states (`promoting`, `cleanup_pending`) require both `worker_id` and
+      `lease_expires_at` (`NOT NULL`).
+    - Released/terminal states (`registered`, `cleaned`, `failed`) require both
+      `worker_id` and `lease_expires_at` to be `NULL` (unleased).
+    """
 
     __tablename__ = "upload_intents"
     __table_args__ = (
@@ -54,6 +77,18 @@ class UploadIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "worker_id IS NULL OR char_length(btrim(worker_id)) > 0",
             name="worker_id_non_blank",
         ),
+        CheckConstraint(
+            "(worker_id IS NULL AND lease_expires_at IS NULL) "
+            "OR (worker_id IS NOT NULL AND lease_expires_at IS NOT NULL)",
+            name="worker_lease_pairing",
+        ),
+        CheckConstraint(
+            "(status IN ('promoting', 'cleanup_pending') "
+            "AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL) "
+            "OR (status IN ('registered', 'cleaned', 'failed') "
+            "AND worker_id IS NULL AND lease_expires_at IS NULL)",
+            name="status_lease_state",
+        ),
         Index("ix_upload_intents_regulation_version_id", "regulation_version_id"),
         Index("ix_upload_intents_status_lease_expires", "status", "lease_expires_at"),
     )
@@ -74,7 +109,10 @@ class UploadIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default=text("'promoting'"),
     )
     worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     regulation_version: Mapped[RegulationVersion] = relationship(
         "RegulationVersion",
@@ -84,6 +122,25 @@ class UploadIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("status", UploadIntentStatus.PROMOTING.value)
         super().__init__(**kwargs)
+        self.validate_lease_state()
+
+    def validate_lease_state(self) -> None:
+        """Enforce worker/lease pairing and status-specific lease requirements."""
+        has_worker = self.worker_id is not None
+        has_lease = self.lease_expires_at is not None
+        if has_worker != has_lease:
+            raise ValueError(
+                "UploadIntent worker_id and lease_expires_at must both be set or both be None."
+            )
+        if self.status in LEASED_UPLOAD_INTENT_STATUSES and not (has_worker and has_lease):
+            raise ValueError(
+                f"UploadIntent with status {self.status!r} requires worker_id and lease_expires_at."
+            )
+        if self.status in UNLEASED_UPLOAD_INTENT_STATUSES and (has_worker or has_lease):
+            raise ValueError(
+                f"UploadIntent with status {self.status!r} must be unleased "
+                "(worker_id and lease_expires_at must be None)."
+            )
 
     @validates("target_storage_key")
     def _validate_target_storage_key(self, _key: str, value: str) -> str:
@@ -106,3 +163,13 @@ class UploadIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             f"UploadIntent(id={self.id!r}, source_document_id={self.source_document_id!r}, "
             f"status={self.status!r})"
         )
+
+
+@event.listens_for(UploadIntent, "before_insert")
+@event.listens_for(UploadIntent, "before_update")
+def _validate_upload_intent_before_persist(
+    _mapper: Any,
+    _connection: Any,
+    target: UploadIntent,
+) -> None:
+    target.validate_lease_state()

@@ -64,7 +64,7 @@ def test_alembic_ini_has_no_hardcoded_credentials_and_loads_script_dir() -> None
     assert Path(script_dir.dir).resolve() == (PROJECT_ROOT / "alembic").resolve()
     heads = script_dir.get_heads()
     assert len(heads) == 1
-    assert heads[0] == "84a9e3cf0a71"
+    assert heads[0] == "864b337b90e9"
 
 
 def test_migration_engine_uses_migration_role_not_app_or_postgres() -> None:

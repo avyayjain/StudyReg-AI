@@ -7,8 +7,12 @@ Vector dimension strategy:
 - Future models with different dimensions (e.g. 768 or 1024) should use dedicated
   dimension-specific tables or partial expression-indexed storage rather than mixing
   dimensions inside a single typed `Vector(384)` column.
-- Phase 1 adds an HNSW cosine index (`vector_cosine_ops`) to `embedding`
-  while keeping the fixed `Vector(384)` column geometry unchanged.
+- Candidate HNSW index (deferred until the Phase 1 Golden Evaluation Set
+  retrieval benchmark gate completes; do not create in production metadata
+  from EXPLAIN/syntax checks alone):
+  `Index("ix_chunk_embeddings_embedding_hnsw_cosine", "embedding",
+  postgresql_using="hnsw", postgresql_with={"m": 16, "ef_construction": 64},
+  postgresql_ops={"embedding": "vector_cosine_ops"})`
 """
 
 from __future__ import annotations
@@ -37,6 +41,12 @@ if TYPE_CHECKING:
 
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_EMBEDDING_DIMENSIONS = 384
+HNSW_BENCHMARK_CANDIDATE: dict[str, object] = {
+    "index_name": "ix_chunk_embeddings_embedding_hnsw_cosine",
+    "method": "hnsw",
+    "opclass": "vector_cosine_ops",
+    "with": {"m": 16, "ef_construction": 64},
+}
 
 
 class ChunkEmbedding(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -56,13 +66,6 @@ class ChunkEmbedding(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         ),
         Index("ix_chunk_embeddings_chunk_id", "chunk_id"),
         Index("ix_chunk_embeddings_model_name", "model_name"),
-        Index(
-            "ix_chunk_embeddings_embedding_hnsw_cosine",
-            "embedding",
-            postgresql_using="hnsw",
-            postgresql_with={"m": 16, "ef_construction": 64},
-            postgresql_ops={"embedding": "vector_cosine_ops"},
-        ),
     )
 
     chunk_id: Mapped[uuid.UUID] = mapped_column(

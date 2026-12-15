@@ -12,6 +12,7 @@ from studyreg.models.chunk_element import ChunkElement
 from studyreg.models.chunk_embedding import (
     DEFAULT_EMBEDDING_DIMENSIONS,
     DEFAULT_EMBEDDING_MODEL,
+    HNSW_BENCHMARK_CANDIDATE,
     ChunkEmbedding,
 )
 from studyreg.models.document_page import DocumentPage
@@ -41,7 +42,11 @@ from studyreg.models.regulation_version import RegulationVersion
 from studyreg.models.section import Section
 from studyreg.models.source_document import SourceDocument
 from studyreg.models.table import Table
-from studyreg.models.upload_intent import UploadIntent
+from studyreg.models.upload_intent import (
+    LEASED_UPLOAD_INTENT_STATUSES,
+    UNLEASED_UPLOAD_INTENT_STATUSES,
+    UploadIntent,
+)
 
 __all__ = [
     "Base",
@@ -58,11 +63,13 @@ __all__ = [
     "Feedback",
     "FeedbackCategory",
     "FeedbackRating",
+    "HNSW_BENCHMARK_CANDIDATE",
     "IngestionEvent",
     "IngestionEventStatus",
     "IngestionEventType",
     "IngestionJob",
     "IngestionJobStatus",
+    "LEASED_UPLOAD_INTENT_STATUSES",
     "Paragraph",
     "ProcessingStatus",
     "QueryLanguage",
@@ -74,6 +81,7 @@ __all__ = [
     "Section",
     "SourceDocument",
     "Table",
+    "UNLEASED_UPLOAD_INTENT_STATUSES",
     "UploadIntent",
     "UploadIntentStatus",
 ]

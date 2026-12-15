@@ -51,12 +51,12 @@ def _unit_vector(hot_index: int) -> list[float]:
 
 
 def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
-    """Live DB hits head 84a9e3cf0a71 with 15 tables, GIN, HNSW, and least privilege."""
+    """Live DB hits head 864b337b90e9 with 15 tables, GIN, deferred HNSW, and least privilege."""
     engine = create_db_engine()
     try:
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM studyreg.alembic_version")).scalar()
-            assert rev == "84a9e3cf0a71"
+            assert rev == "864b337b90e9"
 
             tables = {
                 row[0]
@@ -89,10 +89,7 @@ def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
                     text("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'studyreg'")
                 ).fetchall()
             }
-            assert (
-                "USING hnsw (embedding vector_cosine_ops)"
-                in indexes["ix_chunk_embeddings_embedding_hnsw_cosine"]
-            )
+            assert "ix_chunk_embeddings_embedding_hnsw_cosine" not in indexes
             assert "USING gin (search_vector_de)" in indexes["ix_chunks_search_vector_de"]
             assert "USING gin (search_vector_en)" in indexes["ix_chunks_search_vector_en"]
             assert "ix_ingestion_jobs_status_lease_expires" in indexes
@@ -163,7 +160,11 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
                 page_count=10,
                 processing_status=ProcessingStatus.DEGRADED,
             )
+            # Transition to released unleased 'registered' status requires clearing worker/lease.
             intent.status = UploadIntentStatus.REGISTERED.value
+            intent.worker_id = None
+            intent.lease_expires_at = None
+
             job = IngestionJob(
                 id=uuid.uuid4(),
                 source_document_id=doc.id,
@@ -180,29 +181,114 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
                 event_status=IngestionEventStatus.SUCCEEDED,
                 message="Preview repair completed.",
             )
-            session.add_all([doc, job, evt])
+
+            # Verify unleased terminal intents and leased cleanup_pending succeed in PostgreSQL.
+            cleaned_intent = UploadIntent(
+                id=uuid.uuid4(),
+                regulation_version_id=ver.id,
+                source_document_id=uuid.uuid4(),
+                target_storage_key=f"documents/{ver.id}/cleaned.pdf",
+                expected_sha256="d" * 64,
+                status=UploadIntentStatus.CLEANED,
+                worker_id=None,
+                lease_expires_at=None,
+            )
+            cleanup_pending_intent = UploadIntent(
+                id=uuid.uuid4(),
+                regulation_version_id=ver.id,
+                source_document_id=uuid.uuid4(),
+                target_storage_key=f"documents/{ver.id}/pending.pdf",
+                expected_sha256="f" * 64,
+                status=UploadIntentStatus.CLEANUP_PENDING,
+                worker_id="reconciler-1",
+                lease_expires_at=now + timedelta(minutes=5),
+            )
+            session.add_all([doc, job, evt, cleaned_intent, cleanup_pending_intent])
             session.flush()
 
-            # Raw SQL CHECK enforcement on upload_intents.target_storage_key.
-            with session.begin_nested() as nested:
-                with pytest.raises(IntegrityError):
-                    session.execute(
-                        text(
-                            "INSERT INTO studyreg.upload_intents "
-                            "(id, regulation_version_id, source_document_id, target_storage_key, "
-                            "expected_sha256, status, lease_expires_at) "
-                            "VALUES (:id, :vid, :did, :skey, :sha, 'promoting', now())"
-                        ),
-                        {
-                            "id": uuid.uuid4(),
-                            "vid": ver.id,
-                            "did": uuid.uuid4(),
-                            "skey": "../escape.pdf",
-                            "sha": "d" * 64,
-                        },
-                    )
-                    session.flush()
-                nested.rollback()
+            # DB CHECKs enforce worker/lease pairing and status-lease consistency.
+            invalid_intent_rows = [
+                ("../escape.pdf", "promoting", "worker-1", "now()"),
+                ("documents/no_worker.pdf", "promoting", None, "now()"),
+                ("documents/no_lease.pdf", "promoting", "worker-1", None),
+                ("documents/stale_reg_lease.pdf", "registered", "worker-1", "now()"),
+                ("documents/orphan_worker.pdf", "failed", "worker-1", None),
+            ]
+            for skey, bad_status, w_id, lease_sql in invalid_intent_rows:
+                with session.begin_nested() as nested:
+                    with pytest.raises(IntegrityError):
+                        lease_expr = "now()" if lease_sql == "now()" else ":lease_val"
+                        session.execute(
+                            text(
+                                "INSERT INTO studyreg.upload_intents "
+                                "(id, regulation_version_id, source_document_id, "
+                                "target_storage_key, expected_sha256, status, "
+                                f"worker_id, lease_expires_at) VALUES (:id, :vid, :did, :skey, "
+                                f":sha, :st, :wid, {lease_expr})"
+                            ),
+                            {
+                                "id": uuid.uuid4(),
+                                "vid": ver.id,
+                                "did": uuid.uuid4(),
+                                "skey": skey,
+                                "sha": "d" * 64,
+                                "st": bad_status,
+                                "wid": w_id,
+                                **({} if lease_sql == "now()" else {"lease_val": None}),
+                            },
+                        )
+                        session.flush()
+                    nested.rollback()
+
+            # QueryLog regulation/version consistency (valid & invalid DB combinations).
+            reg2 = Regulation(
+                id=uuid.uuid4(),
+                title="Other Regulation",
+                institution="TU Example",
+            )
+            ver2 = RegulationVersion(
+                id=uuid.uuid4(),
+                regulation_id=reg2.id,
+                version_label="2026.1",
+                valid_from=date(2026, 4, 1),
+                is_current=True,
+            )
+            session.add_all([reg2, ver2])
+            session.flush()
+
+            qlog_unscoped = QueryLog(
+                id=uuid.uuid4(),
+                scrubbed_query_text="Unscoped general question",
+                detected_language=QueryLanguage.EN,
+                answer_language=QueryLanguage.EN,
+                total_latency_ms=10,
+            )
+            qlog_reg_only = QueryLog(
+                id=uuid.uuid4(),
+                regulation_id=reg.id,
+                scrubbed_query_text="Regulation-only question",
+                detected_language=QueryLanguage.EN,
+                answer_language=QueryLanguage.EN,
+                total_latency_ms=11,
+            )
+            session.add_all([qlog_unscoped, qlog_reg_only])
+            session.flush()
+
+            # Raw SQL reject: mismatched regulation_id vs regulation_version_id, and (None, ver_id).
+            for bad_reg_id, bad_ver_id in [(reg.id, ver2.id), (None, ver.id)]:
+                with session.begin_nested() as nested:
+                    with pytest.raises(IntegrityError):
+                        session.execute(
+                            text(
+                                "INSERT INTO studyreg.query_logs "
+                                "(id, regulation_id, regulation_version_id, scrubbed_query_text, "
+                                "detected_language, answer_language, total_latency_ms) "
+                                "VALUES (:id, :rid, :vid, 'Bad scope', 'en', 'en', 5)"
+                            ),
+                            {"id": uuid.uuid4(), "rid": bad_reg_id, "vid": bad_ver_id},
+                        )
+                        session.flush()
+                    nested.rollback()
 
             # QueryLog + Feedback (PII scrubbed + RESTRICT FK protection).
             qlog = QueryLog(
@@ -247,8 +333,8 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
         engine.dispose()
 
 
-def test_bilingual_fts_gin_and_pgvector_hnsw_queries_on_live_postgres() -> None:
-    """Verify DE/EN FTS matching (with verbatim source untouched) and HNSW cosine queries."""
+def test_bilingual_fts_gin_and_vector_cosine_queries_on_live_postgres() -> None:
+    """Verify DE/EN FTS matching (with verbatim source untouched) and cosine distance queries."""
     engine = create_db_engine()
     try:
         with Session(engine) as session:
@@ -387,7 +473,7 @@ def test_bilingual_fts_gin_and_pgvector_hnsw_queries_on_live_postgres() -> None:
             ).all()
             assert chunk_en.id in en_hits
 
-            # Verify GIN & HNSW index plan engagement inside transaction (with seqscan disabled).
+            # Verify GIN index plan engagement inside transaction (with seqscan disabled).
             session.execute(text("SET LOCAL enable_seqscan = off"))
             gin_plan = "\n".join(
                 session.scalars(
@@ -399,18 +485,7 @@ def test_bilingual_fts_gin_and_pgvector_hnsw_queries_on_live_postgres() -> None:
             )
             assert "ix_chunks_search_vector_de" in gin_plan
 
-            hnsw_plan = "\n".join(
-                session.scalars(
-                    text(
-                        "EXPLAIN SELECT chunk_id FROM studyreg.chunk_embeddings "
-                        "ORDER BY embedding <=> CAST(:qvec AS vector(384)) LIMIT 1"
-                    ),
-                    {"qvec": str(_unit_vector(0))},
-                ).all()
-            )
-            assert "ix_chunk_embeddings_embedding_hnsw_cosine" in hnsw_plan
-
-            # Verify closest cosine distance returns chunk_de first.
+            # Verify Vector(384) cosine operator (<=>) works accurately without HNSW index yet.
             nearest_chunk_id = session.scalar(
                 select(ChunkEmbedding.chunk_id)
                 .where(ChunkEmbedding.chunk_id.in_([chunk_de.id, chunk_en.id]))

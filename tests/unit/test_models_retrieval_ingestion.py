@@ -288,13 +288,11 @@ def test_chunk_embedding_vector_dimensions_uniqueness_and_no_vector_index() -> N
     uqs = {c.name for c in ChunkEmbedding.__table__.constraints if isinstance(c, UniqueConstraint)}
     assert "uq_chunk_embeddings_chunk_model" in uqs
 
-    # Verify Phase 1 HNSW vector cosine index is registered on embedding column.
-    hnsw_indexes = {
-        idx.name: idx
-        for idx in ChunkEmbedding.__table__.indexes
-        if idx.dialect_options.get("postgresql", {}).get("using") == "hnsw"
-    }
-    assert "ix_chunk_embeddings_embedding_hnsw_cosine" in hnsw_indexes
+    # Verify NO production vector index (hnsw/ivfflat) is attached before benchmark gate.
+    for idx in ChunkEmbedding.__table__.indexes:
+        assert "hnsw" not in idx.name.lower()
+        assert "ivfflat" not in idx.name.lower()
+        assert "postgresql_using" not in idx.dialect_options.get("postgresql", {})
 
     # Wrong dimensions or vector length rejected
     with pytest.raises(ValueError, match="dimensions=384"):

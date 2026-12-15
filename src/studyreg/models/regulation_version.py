@@ -33,6 +33,7 @@ class RegulationVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "regulation_versions"
     __table_args__ = (
+        UniqueConstraint("id", "regulation_id", name="uq_regulation_versions_id_regulation_id"),
         UniqueConstraint(
             "regulation_id",
             "version_label",

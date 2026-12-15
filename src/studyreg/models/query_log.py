@@ -9,10 +9,12 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
     Uuid,
+    event,
     false,
     text,
 )
@@ -40,6 +42,16 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     __tablename__ = "query_logs"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["regulation_version_id", "regulation_id"],
+            ["studyreg.regulation_versions.id", "studyreg.regulation_versions.regulation_id"],
+            ondelete="RESTRICT",
+            name="fk_query_logs_version_same_regulation",
+        ),
+        CheckConstraint(
+            "regulation_version_id IS NULL OR regulation_id IS NOT NULL",
+            name="version_requires_regulation",
+        ),
         CheckConstraint(
             f"char_length(btrim(scrubbed_query_text)) BETWEEN 1 AND {MAX_QUERY_LOG_TEXT_LENGTH}",
             name="scrubbed_query_text_non_empty",
@@ -130,8 +142,15 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     generation_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    regulation: Mapped[Regulation | None] = relationship("Regulation")
-    regulation_version: Mapped[RegulationVersion | None] = relationship("RegulationVersion")
+    regulation: Mapped[Regulation | None] = relationship(
+        "Regulation",
+        foreign_keys="[QueryLog.regulation_id]",
+    )
+    regulation_version: Mapped[RegulationVersion | None] = relationship(
+        "RegulationVersion",
+        foreign_keys="[QueryLog.regulation_version_id, QueryLog.regulation_id]",
+        overlaps="regulation",
+    )
     feedback_entries: Mapped[list[Feedback]] = relationship(
         "Feedback",
         back_populates="query_log",
@@ -145,11 +164,34 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         kwargs.setdefault("abstained", False)
         super().__init__(**kwargs)
         self.validate_abstention_state()
+        self.validate_regulation_consistency()
 
     def validate_abstention_state(self) -> None:
         """Require a non-empty abstention reason whenever abstained=True."""
         if self.abstained and (not self.abstention_reason or not self.abstention_reason.strip()):
             raise ValueError("abstention_reason is required when abstained is True.")
+
+    def validate_regulation_consistency(self) -> None:
+        """Enforce nullable pairing and matching regulation between regulation & version."""
+        if self.regulation_version is not None and self.regulation_id is None:
+            self.regulation_id = self.regulation_version.regulation_id
+        if self.regulation_version_id is not None and self.regulation_id is None:
+            raise ValueError("regulation_id is required when regulation_version_id is provided.")
+        if (
+            self.regulation_version is not None
+            and self.regulation_id is not None
+            and self.regulation_version.regulation_id is not None
+            and self.regulation_version.regulation_id != self.regulation_id
+        ):
+            raise ValueError("regulation_version must belong to the same regulation.")
+        if (
+            self.regulation is not None
+            and self.regulation_version is not None
+            and self.regulation.id is not None
+            and self.regulation_version.regulation_id is not None
+            and self.regulation_version.regulation_id != self.regulation.id
+        ):
+            raise ValueError("regulation_version must belong to the same regulation.")
 
     @validates("scrubbed_query_text")
     def _validate_scrubbed_query_text(self, _key: str, value: str) -> str:
@@ -216,8 +258,44 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             raise ValueError("abstention_reason must be non-empty when provided.")
         return value.strip()[:128]
 
+    @validates("regulation")
+    def _validate_regulation(self, _key: str, value: Regulation | None) -> Regulation | None:
+        if (
+            value is not None
+            and self.regulation_version is not None
+            and self.regulation_version.regulation_id is not None
+            and value.id is not None
+            and self.regulation_version.regulation_id != value.id
+        ):
+            raise ValueError("regulation_version must belong to the same regulation.")
+        return value
+
+    @validates("regulation_version")
+    def _validate_regulation_version(
+        self,
+        _key: str,
+        value: RegulationVersion | None,
+    ) -> RegulationVersion | None:
+        if value is not None:
+            if (
+                self.regulation_id is not None
+                and value.regulation_id is not None
+                and value.regulation_id != self.regulation_id
+            ):
+                raise ValueError("regulation_version must belong to the same regulation.")
+            if self.regulation_id is None and value.regulation_id is not None:
+                self.regulation_id = value.regulation_id
+        return value
+
     def __repr__(self) -> str:
         return (
             f"QueryLog(id={self.id!r}, regulation_version_id={self.regulation_version_id!r}, "
             f"abstained={self.abstained!r}, total_latency_ms={self.total_latency_ms!r})"
         )
+
+
+@event.listens_for(QueryLog, "before_insert")
+@event.listens_for(QueryLog, "before_update")
+def _validate_query_log_before_persist(_mapper: Any, _connection: Any, target: QueryLog) -> None:
+    target.validate_abstention_state()
+    target.validate_regulation_consistency()

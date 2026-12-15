@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from sqlalchemy import ForeignKeyConstraint
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from studyreg.models import (
+    DEFAULT_EMBEDDING_DIMENSIONS,
+    HNSW_BENCHMARK_CANDIDATE,
+    LEASED_UPLOAD_INTENT_STATUSES,
+    UNLEASED_UPLOAD_INTENT_STATUSES,
     Chunk,
     ChunkEmbedding,
     Feedback,
@@ -22,6 +27,8 @@ from studyreg.models import (
     ProcessingStatus,
     QueryLanguage,
     QueryLog,
+    Regulation,
+    RegulationVersion,
     RetrievalMode,
     SourceDocument,
     UploadIntent,
@@ -90,8 +97,8 @@ def test_ingestion_job_worker_lease_fields_and_validation() -> None:
         IngestionJob(source_document_id=uuid.uuid4(), worker_id="w" * 129)
 
 
-def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
-    """UploadIntent validates keys/checksums/statuses and decouples from SourceDocument."""
+def test_upload_intent_validation_lease_rules_and_pre_registration_decoupling() -> None:
+    """UploadIntent enforces per-status lease rules and keeps SourceDocument decoupled."""
     ver_id = uuid.uuid4()
     doc_id = uuid.uuid4()
     expires = datetime.now(UTC) + timedelta(minutes=10)
@@ -108,6 +115,59 @@ def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
     assert intent.expected_sha256 == "a" * 64
     assert intent.source_document_id == doc_id
 
+    # Transition to released/terminal unleased states clears worker_id & lease_expires_at cleanly.
+    for unleased_status in sorted(UNLEASED_UPLOAD_INTENT_STATUSES):
+        unleased_intent = UploadIntent(
+            regulation_version_id=ver_id,
+            source_document_id=uuid.uuid4(),
+            target_storage_key=f"documents/{ver_id}/{unleased_status}.pdf",
+            expected_sha256=VALID_SHA256,
+            status=unleased_status,
+            worker_id=None,
+            lease_expires_at=None,
+        )
+        assert unleased_intent.status == unleased_status
+
+    for leased_status in sorted(LEASED_UPLOAD_INTENT_STATUSES):
+        leased_intent = UploadIntent(
+            regulation_version_id=ver_id,
+            source_document_id=uuid.uuid4(),
+            target_storage_key=f"documents/{ver_id}/{leased_status}.pdf",
+            expected_sha256=VALID_SHA256,
+            status=leased_status,
+            worker_id="worker-active-1",
+            lease_expires_at=expires,
+        )
+        assert leased_intent.status == leased_status
+
+    # Active leased states must reject missing worker_id, missing lease, or both.
+    for active_status in sorted(LEASED_UPLOAD_INTENT_STATUSES):
+        for bad_worker, bad_lease in [(None, expires), ("worker-1", None), (None, None)]:
+            with pytest.raises(ValueError):
+                UploadIntent(
+                    regulation_version_id=ver_id,
+                    source_document_id=doc_id,
+                    target_storage_key="documents/ok.pdf",
+                    expected_sha256=VALID_SHA256,
+                    status=active_status,
+                    worker_id=bad_worker,
+                    lease_expires_at=bad_lease,
+                )
+
+    # Terminal/released states must reject any attached worker_id or lease_expires_at.
+    for terminal_status in sorted(UNLEASED_UPLOAD_INTENT_STATUSES):
+        for bad_worker, bad_lease in [("worker-1", expires), (None, expires), ("worker-1", None)]:
+            with pytest.raises(ValueError):
+                UploadIntent(
+                    regulation_version_id=ver_id,
+                    source_document_id=doc_id,
+                    target_storage_key="documents/ok.pdf",
+                    expected_sha256=VALID_SHA256,
+                    status=terminal_status,
+                    worker_id=bad_worker,
+                    lease_expires_at=bad_lease,
+                )
+
     # source_document_id omits an FK to source_documents so Step 5 commits before Transaction A.
     fk_targets = {fk.target_fullname for fk in UploadIntent.__table__.foreign_keys}
     assert fk_targets == {"studyreg.regulation_versions.id"}
@@ -118,6 +178,7 @@ def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
             source_document_id=doc_id,
             target_storage_key="../escape.pdf",
             expected_sha256=VALID_SHA256,
+            worker_id="worker-1",
             lease_expires_at=expires,
         )
 
@@ -127,6 +188,7 @@ def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
             source_document_id=doc_id,
             target_storage_key=r"C:\abs\doc.pdf",
             expected_sha256=VALID_SHA256,
+            worker_id="worker-1",
             lease_expires_at=expires,
         )
 
@@ -136,6 +198,7 @@ def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
             source_document_id=doc_id,
             target_storage_key="documents/ok.pdf",
             expected_sha256="not-a-sha256",
+            worker_id="worker-1",
             lease_expires_at=expires,
         )
 
@@ -146,6 +209,7 @@ def test_upload_intent_validation_and_pre_registration_decoupling() -> None:
             target_storage_key="documents/ok.pdf",
             expected_sha256=VALID_SHA256,
             status="bogus",
+            worker_id="worker-1",
             lease_expires_at=expires,
         )
 
@@ -270,8 +334,78 @@ def test_feedback_scrubs_pii_and_enforces_bounds() -> None:
         )
 
 
-def test_chunks_and_chunk_embeddings_compile_fts_gin_and_hnsw_ddl() -> None:
-    """Chunk emits bilingual generated TSVECTOR+GIN DDL; ChunkEmbedding emits HNSW cosine DDL."""
+def test_query_log_regulation_version_consistency_rules() -> None:
+    """QueryLog allows (None, None)/(reg, None)/matching pair and rejects mismatches."""
+    reg1 = Regulation(id=uuid.uuid4(), title="Reg 1", institution="Uni")
+    reg2 = Regulation(id=uuid.uuid4(), title="Reg 2", institution="Uni")
+    ver1 = RegulationVersion(
+        id=uuid.uuid4(),
+        regulation_id=reg1.id,
+        version_label="2024",
+        valid_from=date(2024, 1, 1),
+    )
+    ver2 = RegulationVersion(
+        id=uuid.uuid4(),
+        regulation_id=reg2.id,
+        version_label="2024",
+        valid_from=date(2024, 1, 1),
+    )
+
+    unscoped = QueryLog(
+        scrubbed_query_text="General question",
+        detected_language="en",
+        answer_language="en",
+        total_latency_ms=10,
+    )
+    assert unscoped.regulation_id is None
+    assert unscoped.regulation_version_id is None
+
+    reg_only = QueryLog(
+        regulation_id=reg1.id,
+        scrubbed_query_text="Scoped to regulation",
+        detected_language="en",
+        answer_language="en",
+        total_latency_ms=10,
+    )
+    assert reg_only.regulation_id == reg1.id
+    assert reg_only.regulation_version_id is None
+
+    auto_filled = QueryLog(
+        regulation_version=ver1,
+        scrubbed_query_text="Scoped via version relationship",
+        detected_language="en",
+        answer_language="en",
+        total_latency_ms=10,
+    )
+    assert auto_filled.regulation_id == reg1.id
+
+    with pytest.raises(ValueError, match="regulation_id is required"):
+        QueryLog(
+            regulation_version_id=ver1.id,
+            scrubbed_query_text="Missing regulation_id with raw version_id",
+            detected_language="en",
+            answer_language="en",
+            total_latency_ms=10,
+        )
+
+    with pytest.raises(ValueError, match="same regulation"):
+        QueryLog(
+            regulation_id=reg1.id,
+            regulation_version=ver2,
+            scrubbed_query_text="Mismatched regulation vs version",
+            detected_language="en",
+            answer_language="en",
+            total_latency_ms=10,
+        )
+
+    fk_names = {
+        c.name for c in QueryLog.__table__.constraints if isinstance(c, ForeignKeyConstraint)
+    }
+    assert "fk_query_logs_version_same_regulation" in fk_names
+
+
+def test_chunks_fts_gin_and_chunk_embedding_benchmark_candidate_ddl() -> None:
+    """Chunk emits bilingual TSVECTOR+GIN DDL; ChunkEmbedding defers HNSW index."""
     dialect = postgresql.dialect()
 
     chunks_ddl = str(CreateTable(Chunk.__table__).compile(dialect=dialect))
@@ -288,12 +422,11 @@ def test_chunks_and_chunk_embeddings_compile_fts_gin_and_hnsw_ddl() -> None:
     assert "USING gin (search_vector_de)" in chunk_idx_ddl["ix_chunks_search_vector_de"]
     assert "USING gin (search_vector_en)" in chunk_idx_ddl["ix_chunks_search_vector_en"]
 
-    emb_idx_ddl = {
-        idx.name: str(CreateIndex(idx).compile(dialect=dialect))
-        for idx in ChunkEmbedding.__table__.indexes
-        if idx.name
-    }
-    hnsw_ddl = emb_idx_ddl["ix_chunk_embeddings_embedding_hnsw_cosine"]
-    assert "USING hnsw (embedding vector_cosine_ops)" in hnsw_ddl
-    assert "m = 16" in hnsw_ddl
-    assert "ef_construction = 64" in hnsw_ddl
+    emb_ddl = str(CreateTable(ChunkEmbedding.__table__).compile(dialect=dialect))
+    assert f"VECTOR({DEFAULT_EMBEDDING_DIMENSIONS})" in emb_ddl
+    for idx in ChunkEmbedding.__table__.indexes:
+        assert idx.dialect_options.get("postgresql", {}).get("using") not in {"hnsw", "ivfflat"}
+
+    assert HNSW_BENCHMARK_CANDIDATE["method"] == "hnsw"
+    assert HNSW_BENCHMARK_CANDIDATE["opclass"] == "vector_cosine_ops"
+    assert HNSW_BENCHMARK_CANDIDATE["with"] == {"m": 16, "ef_construction": 64}
