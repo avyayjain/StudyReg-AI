@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,11 +14,13 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from alembic import op
+from alembic import command, op
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.util import CommandError
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import ProgrammingError
 
 from studyreg.config import get_settings
 from studyreg.db.base import Base
@@ -216,3 +220,47 @@ def test_downgrade_blocked_before_schema_changes_when_terminal_intent_has_null_l
             {"id": intent_id},
         ).fetchone()
         assert row == ("registered", None, None)
+
+
+def test_offline_downgrade_do_guard_enforced_by_postgres() -> None:
+    """Generated offline DO block passes when clean and raises on live PG15 if NULL leases exist."""
+    buf = io.StringIO()
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    with contextlib.redirect_stdout(buf):
+        command.downgrade(cfg, "864b337b90e9:84a9e3cf0a71", sql=True)
+    sql = buf.getvalue()
+
+    marker_start = "DO $studyreg_downgrade_guard$"
+    marker_end = "$studyreg_downgrade_guard$;"
+    start = sql.index(marker_start)
+    end = sql.index(marker_end) + len(marker_end)
+    guard_sql = sql[start:end]
+
+    with _isolated_migration_ops() as (conn, _mig):
+        # Empty table: DO block passes cleanly without exception.
+        conn.execute(text(guard_sql))
+
+        # Terminal row with lease_expires_at IS NULL: DO block raises in PostgreSQL 15.
+        _, ver_id = _seed_reg_version(conn)
+        doc_id = uuid.uuid4()
+        conn.execute(
+            text(
+                "INSERT INTO studyreg.upload_intents "
+                "(id, regulation_version_id, source_document_id, target_storage_key, "
+                "expected_sha256, status, worker_id, lease_expires_at) "
+                "VALUES (:id, :vid, :did, :skey, :sha, 'cleaned', NULL, NULL)"
+            ),
+            {
+                "id": uuid.uuid4(),
+                "vid": ver_id,
+                "did": doc_id,
+                "skey": f"documents/{ver_id}/{doc_id}.pdf",
+                "sha": "c" * 64,
+            },
+        )
+        sp = conn.begin_nested()
+        try:
+            with pytest.raises(ProgrammingError, match="lease_expires_at IS NULL"):
+                conn.execute(text(guard_sql))
+        finally:
+            sp.rollback()

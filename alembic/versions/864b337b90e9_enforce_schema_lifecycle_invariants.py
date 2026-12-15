@@ -118,6 +118,28 @@ def downgrade() -> None:
                 "lease_expires_at IS NULL. Handle or archive unleased terminal "
                 "upload intents before restoring NOT NULL on lease_expires_at."
             )
+    else:
+        error_fmt = (
+            "Cannot downgrade revision 864b337b90e9 to 84a9e3cf0a71: % row(s) in "
+            "studyreg.upload_intents have lease_expires_at IS NULL. Handle or archive "
+            "unleased terminal upload intents before restoring NOT NULL on lease_expires_at."
+        )
+        op.execute(
+            "DO $studyreg_downgrade_guard$\n"
+            "DECLARE\n"
+            "    null_lease_count BIGINT;\n"
+            "BEGIN\n"
+            "    SELECT COUNT(*)\n"
+            "    INTO null_lease_count\n"
+            "    FROM studyreg.upload_intents\n"
+            "    WHERE lease_expires_at IS NULL;\n"
+            "\n"
+            "    IF null_lease_count > 0 THEN\n"
+            f"        RAISE EXCEPTION '{error_fmt}', null_lease_count;\n"
+            "    END IF;\n"
+            "END\n"
+            "$studyreg_downgrade_guard$"
+        )
 
     op.drop_constraint(
         op.f("ck_upload_intents_status_lease_state"),

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from alembic.util import CommandError
 
 pytestmark = pytest.mark.unit
@@ -100,27 +104,58 @@ def test_downgrade_proceeds_when_no_null_lease_rows_exist(
     assert "index:ix_chunk_embeddings_embedding_hnsw_cosine" in ddl_calls
 
 
-def test_downgrade_offline_mode_skips_live_count_query(
+def test_downgrade_offline_mode_emits_guard_do_block_before_ddl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Offline SQL generation bypasses the live DB count query cleanly."""
+    """Offline SQL generation emits the DO guard block before any schema DDL."""
     mig = _load_migration_module()
-    ddl_calls: list[str] = []
+    ops_log: list[str] = []
 
     monkeypatch.setattr(mig.op, "get_context", lambda: SimpleNamespace(as_sql=True))
     monkeypatch.setattr(
         mig.op, "get_bind", lambda: pytest.fail("get_bind should not be called in offline mode")
     )
     monkeypatch.setattr(mig.op, "f", lambda name: name)
+    monkeypatch.setattr(mig.op, "execute", lambda sql, **kw: ops_log.append(f"execute:{sql}"))
     monkeypatch.setattr(
-        mig.op, "drop_constraint", lambda name, *a, **kw: ddl_calls.append(f"drop:{name}")
+        mig.op, "drop_constraint", lambda name, *a, **kw: ops_log.append(f"drop:{name}")
     )
     monkeypatch.setattr(
-        mig.op, "alter_column", lambda tbl, col, *a, **kw: ddl_calls.append(f"alter:{tbl}.{col}")
+        mig.op, "alter_column", lambda tbl, col, *a, **kw: ops_log.append(f"alter:{tbl}.{col}")
     )
     monkeypatch.setattr(
-        mig.op, "create_index", lambda name, *a, **kw: ddl_calls.append(f"index:{name}")
+        mig.op, "create_index", lambda name, *a, **kw: ops_log.append(f"index:{name}")
     )
 
     mig.downgrade()
-    assert len(ddl_calls) == 7
+    assert len(ops_log) == 8
+    assert ops_log[0].startswith("execute:DO $studyreg_downgrade_guard$")
+    assert "FROM studyreg.upload_intents" in ops_log[0]
+    assert "WHERE lease_expires_at IS NULL" in ops_log[0]
+    assert "RAISE EXCEPTION" in ops_log[0]
+    assert all(not entry.startswith("execute:") for entry in ops_log[1:])
+
+
+def test_alembic_offline_downgrade_sql_contains_guard_before_all_ddl() -> None:
+    """Alembic --sql output emits the PostgreSQL DO guard strictly before every DDL statement."""
+    buf = io.StringIO()
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    with contextlib.redirect_stdout(buf):
+        command.downgrade(cfg, "864b337b90e9:84a9e3cf0a71", sql=True)
+    sql = buf.getvalue()
+
+    guard_start = sql.find("DO $studyreg_downgrade_guard$")
+    guard_end = sql.find("$studyreg_downgrade_guard$;")
+    assert guard_start != -1
+    assert guard_end > guard_start
+    assert "$studyreg_downgrade_guard$;;" not in sql
+
+    guard_body = sql[guard_start:guard_end]
+    assert "studyreg.upload_intents" in guard_body
+    assert "lease_expires_at IS NULL" in guard_body
+    assert "RAISE EXCEPTION" in guard_body
+
+    for ddl_marker in ("DROP CONSTRAINT", "ALTER COLUMN", "ALTER TABLE", "CREATE INDEX"):
+        ddl_pos = sql.find(ddl_marker)
+        assert ddl_pos != -1, f"Expected {ddl_marker!r} in downgrade SQL"
+        assert guard_end < ddl_pos, f"Guard must appear before {ddl_marker!r}"
