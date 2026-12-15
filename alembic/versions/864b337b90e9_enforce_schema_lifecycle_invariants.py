@@ -9,6 +9,8 @@ Create Date: 2026-12-15 17:54:55.664471
 from typing import Sequence, Union
 
 from alembic import op
+from alembic.util import CommandError
+import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
@@ -99,6 +101,24 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    if not op.get_context().as_sql:
+        null_lease_count = (
+            op.get_bind()
+            .execute(
+                sa.text(
+                    "SELECT COUNT(*) FROM studyreg.upload_intents WHERE lease_expires_at IS NULL"
+                )
+            )
+            .scalar_one()
+        )
+        if null_lease_count > 0:
+            raise CommandError(
+                f"Cannot downgrade revision 864b337b90e9 to 84a9e3cf0a71: "
+                f"{null_lease_count} row(s) in studyreg.upload_intents have "
+                "lease_expires_at IS NULL. Handle or archive unleased terminal "
+                "upload intents before restoring NOT NULL on lease_expires_at."
+            )
+
     op.drop_constraint(
         op.f("ck_upload_intents_status_lease_state"),
         "upload_intents",
