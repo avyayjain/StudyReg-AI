@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from functools import lru_cache
@@ -21,6 +22,8 @@ SCHEMA_EMBEDDING_DIMENSIONS = 384
 MAX_EMBEDDING_DIMENSIONS = 4096
 MAX_PROVIDER_TIMEOUT_SECONDS = 300.0
 IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+DNS_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+MAX_DNS_HOSTNAME_LENGTH = 253
 PLACEHOLDER_SUBSTRINGS = (
     "change_me",
     "changeme",
@@ -34,6 +37,108 @@ PLACEHOLDER_SUBSTRINGS = (
 DISALLOWED_PRODUCTION_SECRETS = frozenset(
     {"password", "secret", "admin", "root", "postgres", "changeme"}
 )
+
+
+def _validate_dns_or_ipv4_host(host_token: str) -> None:
+    """Validate an unbracketed host as a strict IPv4 address or ASCII DNS hostname.
+
+    Internationalized domain names (non-ASCII / IDN) are explicitly rejected in
+    Phase 0 rather than implicitly punycode-normalized.
+    """
+    if not host_token or not host_token.isascii():
+        raise ValueError(
+            "EU_API_BASE_URL hostname must be non-empty ASCII (IDN hosts are unsupported)."
+        )
+
+    try:
+        ipaddress.IPv4Address(host_token)
+        return
+    except ipaddress.AddressValueError:
+        pass
+
+    if (
+        len(host_token) > MAX_DNS_HOSTNAME_LENGTH
+        or host_token.startswith(".")
+        or host_token.endswith(".")
+        or ".." in host_token
+    ):
+        raise ValueError("EU_API_BASE_URL hostname format is invalid.")
+
+    labels = host_token.split(".")
+    for label in labels:
+        if not DNS_LABEL_PATTERN.fullmatch(label):
+            raise ValueError("EU_API_BASE_URL contains an invalid DNS hostname label.")
+
+    if labels[-1].isdigit():
+        raise ValueError("EU_API_BASE_URL contains a malformed IPv4 address or numeric TLD.")
+
+
+def _validate_eu_api_base_url(raw_url: str) -> None:
+    """Validate EU_API_BASE_URL strictly without exposing supplied values in error text."""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_url):
+        raise ValueError("EU_API_BASE_URL must not contain whitespace or control characters.")
+    if "?" in raw_url or "#" in raw_url:
+        raise ValueError("EU_API_BASE_URL must not contain query parameters or fragments.")
+
+    try:
+        parts = urlsplit(raw_url)
+    except ValueError as exc:
+        raise ValueError("EU_API_BASE_URL must be a valid https:// URL.") from exc
+
+    netloc = parts.netloc
+    if (
+        parts.scheme.lower() != "https"
+        or not netloc
+        or "@" in netloc
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError(
+            "EU_API_BASE_URL must be a clean https:// endpoint without "
+            "embedded credentials, query parameters, or fragments."
+        )
+
+    if netloc.startswith("["):
+        closing = netloc.find("]")
+        if closing == -1:
+            raise ValueError("EU_API_BASE_URL contains a malformed bracketed IPv6 host.")
+        ipv6_host = netloc[1:closing]
+        remainder = netloc[closing + 1 :]
+        if not ipv6_host or not ipv6_host.isascii() or "%" in ipv6_host:
+            raise ValueError("EU_API_BASE_URL contains an invalid IPv6 host.")
+        try:
+            ipaddress.IPv6Address(ipv6_host)
+        except ipaddress.AddressValueError as exc:
+            raise ValueError("EU_API_BASE_URL contains a malformed IPv6 address.") from exc
+
+        if remainder:
+            if not remainder.startswith(":"):
+                raise ValueError("EU_API_BASE_URL contains an invalid host/port.")
+            port_str = remainder[1:]
+            if not port_str or not port_str.isascii() or not port_str.isdigit():
+                raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+    else:
+        if "[" in netloc or "]" in netloc:
+            raise ValueError("EU_API_BASE_URL contains misplaced IPv6 brackets.")
+        if netloc.count(":") > 1:
+            raise ValueError("EU_API_BASE_URL IPv6 addresses must be enclosed in brackets.")
+        if ":" in netloc:
+            host_token, port_str = netloc.split(":", 1)
+            if not port_str or not port_str.isascii() or not port_str.isdigit():
+                raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+        else:
+            host_token = netloc
+        _validate_dns_or_ipv4_host(host_token)
+
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("EU_API_BASE_URL port must be an integer between 1 and 65535.") from exc
+
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("EU_API_BASE_URL port must be between 1 and 65535.")
 
 
 def _contains_placeholder(value: str) -> bool:
@@ -229,63 +334,7 @@ class Settings(BaseSettings):
             raise ValueError("Mock providers must not be configured when APP_ENV is 'production'.")
 
         if self.EU_API_BASE_URL is not None:
-            raw_url = self.EU_API_BASE_URL
-            if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_url):
-                raise ValueError(
-                    "EU_API_BASE_URL must not contain whitespace or control characters."
-                )
-            if "?" in raw_url or "#" in raw_url:
-                raise ValueError("EU_API_BASE_URL must not contain query parameters or fragments.")
-
-            try:
-                parts = urlsplit(raw_url)
-            except ValueError as exc:
-                raise ValueError("EU_API_BASE_URL must be a valid https:// URL.") from exc
-
-            netloc = parts.netloc
-            if (
-                parts.scheme.lower() != "https"
-                or not netloc
-                or "@" in netloc
-                or parts.username is not None
-                or parts.password is not None
-                or parts.query
-                or parts.fragment
-            ):
-                raise ValueError(
-                    "EU_API_BASE_URL must be a clean https:// endpoint without "
-                    "embedded credentials, query parameters, or fragments."
-                )
-
-            hostname = parts.hostname
-            if not hostname or hostname.startswith(".") or ".." in hostname:
-                raise ValueError("EU_API_BASE_URL must include a valid non-empty hostname.")
-
-            if netloc.startswith("["):
-                closing = netloc.find("]")
-                if closing == -1:
-                    raise ValueError("EU_API_BASE_URL contains a malformed IPv6 host.")
-                remainder = netloc[closing + 1 :]
-                if remainder:
-                    if not remainder.startswith(":"):
-                        raise ValueError("EU_API_BASE_URL contains an invalid host/port.")
-                    port_str = remainder[1:]
-                    if not port_str or not port_str.isascii() or not port_str.isdigit():
-                        raise ValueError("EU_API_BASE_URL port must be a valid integer.")
-            elif ":" in netloc:
-                _, port_str = netloc.split(":", 1)
-                if not port_str or not port_str.isascii() or not port_str.isdigit():
-                    raise ValueError("EU_API_BASE_URL port must be a valid integer.")
-
-            try:
-                port = parts.port
-            except ValueError as exc:
-                raise ValueError(
-                    "EU_API_BASE_URL port must be an integer between 1 and 65535."
-                ) from exc
-
-            if port is not None and not (1 <= port <= 65535):
-                raise ValueError("EU_API_BASE_URL port must be between 1 and 65535.")
+            _validate_eu_api_base_url(self.EU_API_BASE_URL)
 
         return self
 

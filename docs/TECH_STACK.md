@@ -129,7 +129,7 @@ Centralized `Settings` (`src/studyreg/config/settings.py`) normalizes and valida
 
 - **Contract (`LLMClient`):** Accepts a frozen Pydantic v2 `LLMGenerationRequest` (`system_prompt`, ordered `messages`, retrieved `context_chunks`, `temperature`, `max_tokens`, `timeout_seconds`, `stop_sequences`) and returns `LLMGenerationResponse` (`text`, `provider_id`, `model_id`, `finish_reason`, optional `TokenUsage`).
 - **Mandatory External PII Boundary:** External adapters (`eu_api`) must transform internal `LLMGenerationRequest` instances through `prepare_outbound_llm_request()` (`OutboundLLMRequest`) before network transmission so student `user` messages are deterministically scrubbed via `scrub_pii()` while original questions, `system_prompt`, `system`/`assistant` turns, and retrieved official regulation `context_chunks` remain unmodified.
-- **Model Revision & Endpoint Settings:** `LLM_MODEL_REVISION` supports pinning exact quantization/tag revisions; `EU_API_BASE_URL` (optional) requires an `https://` endpoint without embedded credentials, query parameters, or fragments. No API keys or external URLs are stored in defaults or `.env.example`.
+- **Model Revision & Endpoint Settings:** `LLM_MODEL_REVISION` supports pinning exact quantization/tag revisions; `EU_API_BASE_URL` (optional) requires an `https://` endpoint with a strict ASCII DNS hostname, IPv4 address, or bracketed IPv6 address (non-ASCII internationalized domain names are explicitly rejected in Phase 0), and without embedded credentials, query parameters, or fragments. No API keys or external URLs are stored in defaults or `.env.example`.
 
 ### 4.4 Timeout & Error-Handling Strategy
 

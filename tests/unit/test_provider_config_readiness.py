@@ -187,8 +187,14 @@ def test_mock_factories_and_optional_revision_and_endpoint_validation() -> None:
     assert cfg.LLM_MODEL_REVISION == "v1.0-cpu"
     assert cfg.EU_API_BASE_URL == "https://eu.api.example.org/v1"
 
-    cfg_with_port = _make_settings(EU_API_BASE_URL="https://eu.api.example.org:8443/v1")
-    assert cfg_with_port.EU_API_BASE_URL == "https://eu.api.example.org:8443/v1"
+    for valid_url in (
+        "https://eu.api.example.org/v1",
+        "https://eu.api.example.org:8443/v1",
+        "https://192.0.2.10/v1",
+        "https://[2001:db8::1]:8443/v1",
+    ):
+        cfg_valid = _make_settings(EU_API_BASE_URL=valid_url)
+        assert cfg_valid.EU_API_BASE_URL == valid_url
 
     emb_a = create_embedding_provider(cfg)
     emb_b = create_embedding_provider(cfg)
@@ -224,6 +230,27 @@ def test_mock_factories_and_optional_revision_and_endpoint_validation() -> None:
         ("https://eu.api.example.org/v1?", "example.org/v1?"),
         ("https://eu.api.example.org/v1#SecretFrag", "SecretFrag"),
         ("https://eu.api.example.org/v1#", "example.org/v1#"),
+        ("https://eu_api.example.org/v1", "eu_api"),
+        ("https://-eu.example.org/v1", "-eu"),
+        ("https://eu-.example.org/v1", "eu-."),
+        ("https://eu..example.org/v1", "eu..example.org"),
+        ("https://.eu.example.org/v1", ".eu.example.org"),
+        ("https://eu.example.org./v1", "example.org./v1"),
+        (f"https://{'a' * 64}.example.org/v1", "a" * 64),
+        ("https://999.0.2.10/v1", "999.0.2.10"),
+        ("https://192.0.2.999/v1", "192.0.2.999"),
+        ("https://192.0.2/v1", "192.0.2"),
+        ("https://0192.0.2.10/v1", "0192.0.2.10"),
+        ("https://[2001:db8:::1]:8443/v1", "2001:db8:::1"),
+        ("https://[not-ipv6]/v1", "not-ipv6"),
+        ("https://[2001:db8::1/v1", "[2001:db8::1"),
+        ("https://2001:db8::1/v1", "2001:db8::1"),
+        ("https://::1:8443/v1", "::1:8443"),
+        ("https://büro.example.org/v1", "büro.example.org"),
+        (
+            "https://user:SecretToken77@bad_host.example.org/v1?token=RawTok",
+            "SecretToken77",
+        ),
     ],
 )
 def test_eu_api_base_url_strict_validation_and_error_redaction(
