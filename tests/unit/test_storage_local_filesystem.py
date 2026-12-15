@@ -272,3 +272,33 @@ def test_permanent_promotion_duplicates_conflicts_and_safe_cleanup(tmp_path: Pat
     assert storage.cleanup_staged_payload(active_sess.upload_id) is False
     assert (tmp_path / "data" / "temp" / "uploads" / f"{active_sess.upload_id}.lock").exists()
     assert permanent_file.read_bytes() == pdf_v1
+
+
+def test_non_pdf_finalized_without_header_check_cannot_be_promoted(tmp_path: Path) -> None:
+    """Promoting a non-PDF finalized with require_pdf_header=False fails and preserves .tmp."""
+    storage = _make_storage(tmp_path)
+    storage.ensure_storage_roots()
+    non_pdf = b"<html>not a PDF document</html>"
+    target_key = f"documents/{uuid.uuid4()}/{uuid.uuid4()}.pdf"
+
+    with storage.create_staging_session() as session:
+        upload_id = session.upload_id
+        storage.write_staging_chunk(session, non_pdf)
+        meta = storage.finalize_staging_session(session, require_pdf_header=False)
+        assert meta.finalized is True
+        assert meta.has_pdf_header is False
+
+        with pytest.raises(InvalidUploadError, match="%PDF-") as exc_info:
+            storage.promote_staged_upload(session, storage_key=target_key)
+        assert exc_info.value.error_code == "INVALID_PDF_HEADER"
+
+        # Original staged payload remains intact on disk after rejected promotion.
+        tmp_file = tmp_path / "data" / "temp" / "uploads" / f"{upload_id}.tmp"
+        assert tmp_file.exists()
+        assert tmp_file.read_bytes() == non_pdf
+
+    # Target and any parent `.promoting` directory/artifacts were never created.
+    assert storage.permanent_file_exists(target_key) is False
+    assert not (tmp_path / "data" / "documents" / target_key).parent.exists()
+    assert list((tmp_path / "data" / "documents").rglob("*")) == []
+    assert storage.cleanup_staged_payload(upload_id) is True

@@ -23,25 +23,37 @@ from studyreg.storage.paths import (
 )
 from studyreg.storage.schemas import (
     DEFAULT_STREAM_CHUNK_BYTES,
+    PDF_MAGIC_HEADER,
     PermanentVerificationResult,
     PromotionResult,
     PromotionStatus,
 )
 
 
-def compute_regular_file_sha256(path: Path) -> tuple[str, int]:
-    """Stream-hash a regular non-symlink file and return `(hex_sha256, size_bytes)`."""
+def _inspect_regular_file(path: Path) -> tuple[str, int, bool]:
+    """Stream-hash a regular non-symlink file and inspect whether it starts with `%PDF-`."""
     assert_regular_file_not_symlink(path)
     hasher = hashlib.sha256()
     total_bytes = 0
+    header = bytearray()
     try:
         with path.open("rb") as handle:
             while chunk := handle.read(DEFAULT_STREAM_CHUNK_BYTES):
+                if len(header) < len(PDF_MAGIC_HEADER):
+                    needed = len(PDF_MAGIC_HEADER) - len(header)
+                    header.extend(chunk[:needed])
                 hasher.update(chunk)
                 total_bytes += len(chunk)
     except OSError as exc:
         raise StorageIOError("Failed reading file during SHA-256 verification.") from exc
-    return hasher.hexdigest(), total_bytes
+    has_pdf_header = bytes(header[: len(PDF_MAGIC_HEADER)]) == PDF_MAGIC_HEADER
+    return hasher.hexdigest(), total_bytes, has_pdf_header
+
+
+def compute_regular_file_sha256(path: Path) -> tuple[str, int]:
+    """Stream-hash a regular non-symlink file and return `(hex_sha256, size_bytes)`."""
+    sha256, total_bytes, _ = _inspect_regular_file(path)
+    return sha256, total_bytes
 
 
 def _safe_checksum(raw_checksum: str) -> str:
@@ -193,9 +205,16 @@ class PermanentDocumentStore:
         if not os.path.lexists(staged_path):
             raise InvalidUploadError("Staged payload file is missing before promotion.")
 
-        actual_staged_sha256, actual_staged_size = compute_regular_file_sha256(staged_path)
+        actual_staged_sha256, actual_staged_size, has_pdf_header = _inspect_regular_file(
+            staged_path
+        )
         if actual_staged_sha256 != norm_staged or actual_staged_size != staged_size_bytes:
             raise ChecksumMismatchError("Staged payload integrity check failed before promotion.")
+        if actual_staged_size <= 0 or not has_pdf_header:
+            raise InvalidUploadError(
+                "Permanent promotion requires a non-empty payload with a valid '%PDF-' header.",
+                error_code="INVALID_PDF_HEADER",
+            )
 
         ensure_safe_root_directory(self._doc_dir, label="DOCUMENT_STORAGE_DIR")
         target_path = safe_resolve_under_root(

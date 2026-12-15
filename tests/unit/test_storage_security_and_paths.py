@@ -300,3 +300,29 @@ def test_finalize_requires_open_unfinalized_valid_session(tmp_path: Path) -> Non
         session.write_chunk(b"%PDF-1.7\nhello")
         with pytest.raises(InvalidUploadError, match="finalized"):
             storage.promote_staged_upload(session, storage_key="documents/v1/unfinalized.pdf")
+
+
+def test_permanent_store_boundary_rejects_non_pdf_bytes_directly(tmp_path: Path) -> None:
+    """PermanentDocumentStore.promote_staged_file itself rejects non-PDF bytes directly."""
+    storage = _make_storage(tmp_path)
+    storage.ensure_storage_roots()
+
+    arbitrary = b"plain text pretending to be PDF"
+    staged_file = tmp_path / "arbitrary.tmp"
+    staged_file.write_bytes(arbitrary)
+    sha = hashlib.sha256(arbitrary).hexdigest()
+    target_key = "documents/direct/bad.pdf"
+
+    with pytest.raises(InvalidUploadError, match="%PDF-") as exc_info:
+        storage._permanent.promote_staged_file(
+            upload_id=uuid.uuid4(),
+            staged_path=staged_file,
+            staged_size_bytes=len(arbitrary),
+            staged_sha256=sha,
+            target_storage_key=target_key,
+            expected_sha256=sha,
+        )
+    assert exc_info.value.error_code == "INVALID_PDF_HEADER"
+    assert staged_file.exists()
+    assert staged_file.read_bytes() == arbitrary
+    assert list((tmp_path / "data" / "documents").rglob("*")) == []
