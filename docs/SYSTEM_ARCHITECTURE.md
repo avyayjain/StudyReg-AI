@@ -1,7 +1,7 @@
 # StudyReg AI — System Architecture
 
-**Document Status:** Draft v1.0  
-**Architecture Style:** Modular Monolith (FastAPI) + Async Ingestion Worker + Hybrid PostgreSQL/pgvector Store  
+- **Document Status:** Draft v1.1 (Frontend Aligned)
+- **Architecture Style:** Standalone React SPA (`TypeScript` + `Vite` + `Tailwind CSS`) + FastAPI Modular Monolith Backend + Hybrid PostgreSQL/pgvector Store
 
 ---
 
@@ -17,18 +17,35 @@ StudyReg AI is engineered around three core principles:
 
 ## 2. High-Level System Architecture
 
-### 2.1 Overall Container & Data Flow Architecture (MVP + Phase 2 Extension Point)
+### 2.1 Layered Component & Data Flow Architecture (MVP + Phase 2 Extension Point)
+
+```text
+React + TypeScript + Vite + Tailwind CSS
+   │
+   │ HTTPS / REST API (planned Phase 1+ contracts)
+   ▼
+FastAPI backend (modular monolith; Phase 0 exposes /health/live, /health/ready)
+   │
+   ▼
+Application services (orchestration, auth guards, PII boundary, citation verification)
+   │
+   ▼
+Providers / retrieval / ingestion (PyMuPDF, Docling, Tesseract, Embeddings, LLMClient)
+   │
+   ▼
+PostgreSQL 15 + pgvector (relational metadata, chunks, vectors, FTS, job state)
+```
 
 ```mermaid
 flowchart LR
-    subgraph Client["Client Layer"]
-        UI["Streamlit Web UI (Chat + Citation Inspector + Admin Tab)"]
+    subgraph Client["Frontend Application (React + TypeScript + Vite + Tailwind CSS)"]
+        UI["Student Chat, Citation & PDF Preview Inspector, Admin View"]
     end
 
-    subgraph API["Backend API Layer (FastAPI)"]
-        GW["API Router & Auth Guard"]
-        ING_API["Admin Ingestion Endpoint"]
-        QRY_API["Query & Citation Endpoint"]
+    subgraph API["Backend API Layer (FastAPI Modular Monolith)"]
+        GW["API Router & Centralized Auth Guard"]
+        ING_API["Planned Admin Ingestion Endpoints"]
+        QRY_API["Planned Query & Citation Endpoints"]
         PII["PII Scrubber & Input Validator"]
         ORCH["RAG Orchestrator (MVP: Deterministic / P2: LangGraph)"]
         VER["Citation Verifier & Abstention Gate"]
@@ -44,8 +61,8 @@ flowchart LR
     end
 
     subgraph Storage["Persistence Layer"]
-        PG[("PostgreSQL 16 + pgvector (Chunks, Embeddings, tsvector, Jobs, Telemetry)")]
-        FS[("Volume Storage (Original PDFs & Rendered Page PNGs)")]
+        PG[("PostgreSQL 15 + pgvector (Chunks, Embeddings, tsvector, Jobs, Telemetry)")]
+        FS[("Backend File Storage (Original PDFs & Rendered Page PNGs)")]
     end
 
     subgraph External["Model Services"]
@@ -87,19 +104,22 @@ flowchart LR
 
 ## 3. Component Responsibilities
 
-### 3.1 Presentation Layer: Streamlit Web UI
-- **Student Q&A Workspace:** Program/regulation version selector (`PO 2022`, `PO 2019`), conversational chat history, streaming or progressive response rendering, and persistent legal disclaimer.
-- **Citation & Visual Evidence Inspector:** Parses inline citation pills (e.g., `[1]`, `[2]`), allowing the student to click any reference to inspect:
+### 3.1 Presentation Layer: React + TypeScript + Vite + Tailwind CSS
+- **Independent Frontend Application:** Built and developed separately from Python using React, TypeScript, Vite, and Tailwind CSS (no Next.js SSR server, Redux, or microservice split). The browser client contains only public frontend build configuration (e.g., `VITE_API_BASE_URL` for local dev vs. deployed backend URL) and **never** holds database credentials, provider API keys, or direct PostgreSQL/pgvector connections.
+- **Typed API Contract Consumption:** TypeScript interfaces mirror FastAPI Pydantic v2 request/response schemas (planned in Phase 1). Consistent client-side handling governs loading indicators, structured validation errors, timeouts, and abstention states.
+- **Student Q&A Workspace:** Program/regulation version selector (`PO 2022`, `PO 2019`), conversational chat history, progressive or streaming response rendering, feedback submission controls, and persistent legal disclaimer.
+- **Citation & Visual Evidence Inspector:** Parses structured citations returned by FastAPI, allowing the student to click any reference to inspect:
   - Document title, regulation version, and legal section path (`§ 15 Abs. 2`).
   - Extraction badge (`Native Text`, `Structured Table`, or `OCR Scan`).
   - Exact verbatim German source quote.
-  - High-resolution rendered PNG image of the cited PDF page fetched via FastAPI.
-- **Admin Tab (Token-Protected):** Upload PDF + structured metadata, view real-time ingestion job status and quality diagnostics (native vs. OCR page counts, table counts, low-confidence OCR warnings), and trigger document archival/deletion.
+  - Rendered PNG image of the cited PDF page obtained strictly through controlled FastAPI preview endpoints (planned)—never exposing raw backend filesystem paths.
+- **Admin Upload & Ingestion Diagnostics View:** Protected admin view allowing authenticated curators to upload PDFs with regulation metadata, monitor ingestion job status (`pending`, `processing`, `completed`, `failed`), and review OCR/table diagnostics via backend endpoints.
 
-### 3.2 Backend API Gateway: FastAPI
-- **API Routing & Validation:** Exposes versioned REST endpoints (`/api/v1/query`, `/api/v1/documents`, `/api/v1/pages/{doc_id}/{page}`, `/api/v1/feedback`, `/api/v1/admin/ingest`). Uses Pydantic v2 schemas for strict request/response validation.
-- **Authentication & Rate Limiting:** Protects `/api/v1/admin/*` with Bearer token / API key validation in MVP (upgradable to university OIDC/SSO in Phase 2/3) and applies per-IP rate limiting on `/query`.
-- **PII Scrubber:** Runs lightweight regex/pattern sanitization on incoming query strings before writing analytics logs or forwarding prompts to external LLM APIs (masking emails, phone numbers, and *Matrikelnummer*-like numeric sequences).
+### 3.2 Backend API Layer: FastAPI (Modular Monolith)
+- **Contract Ownership & Endpoints:** FastAPI owns all REST API schemas, business logic, ingestion workflows, retrieval, and citation verification using Pydantic v2. *(Phase 0 status: only `/health/live` and `/health/ready` are implemented; query, document, feedback, page-preview, and admin ingestion endpoints remain **planned Phase 1 contracts**.)*
+- **Centralized Authentication, Upload Security & CORS:** Enforces centralized backend authorization on admin endpoints (Bearer token / API key in MVP; university OIDC/Shibboleth in Phase 2/3), per-IP rate limiting, explicit CORS allowlists for the Vite dev/production origin, and safe PDF upload validation (size limits, MIME/magic-byte check, path-traversal prevention via validated storage keys).
+- **Environment & Deployment Boundaries:** Backend secrets and settings live exclusively in server-side `.env` loaded via Pydantic Settings (`src/studyreg/config/settings.py`). In local development, Vite runs a separate dev server proxying/calling FastAPI over HTTP; in production/Docker deployment, Vite builds static assets served separately or behind a reverse proxy routing `/api/*` over HTTPS to the single FastAPI modular monolith backend.
+- **PII Scrubber & Outbound Boundary:** Runs deterministic pattern sanitization (`scrub_pii`, `PIISafeLoggingFilter`, `prepare_outbound_llm_request`) so student PII is masked in logs, error messages, and external LLM requests without mutating stored source documents or original internal queries.
 
 ### 3.3 Offline Document Ingestion Pipeline
 Instead of a naive `pdf_to_text()` loop, ingestion runs asynchronously per document and executes five deterministic stages:
@@ -146,14 +166,14 @@ Using a single PostgreSQL 16 instance with `pgvector` eliminates infrastructure 
 ```mermaid
 sequenceDiagram
     actor Student
-    participant UI as Streamlit UI
-    participant API as FastAPI Orchestrator
+    participant UI as React Frontend
+    participant API as FastAPI Backend (Planned REST)
     participant DB as PostgreSQL + pgvector
-    participant LLM as LLM API
+    participant LLM as LLM Provider Boundary
     participant Verifier as Citation Verifier
 
     Student->>UI: Select PO 2022 + Ask question
-    UI->>API: POST /api/v1/query
+    UI->>API: HTTPS POST (planned query endpoint)
     API->>API: Scrub PII & embed query
     API->>DB: Dense vector search (Top 25, scoped to PO 2022)
     API->>DB: German tsvector BM25/rank search (Top 25, scoped)

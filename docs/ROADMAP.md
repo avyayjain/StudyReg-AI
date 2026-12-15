@@ -21,20 +21,22 @@ flowchart LR
 **Objective:** Establish reproducible Dockerized infrastructure, PostgreSQL + `pgvector` schema, provider abstractions, and an annotated Golden Dataset before writing RAG prompts.
 
 ### Key Deliverables
-1. **Project Skeleton & Docker Compose:**
-   - `db` (`pgvector:pg16`), `api` (FastAPI + Tesseract `deu+eng` + PyMuPDF + Docling), and `ui` (Streamlit) containers booting via single `docker compose up`.
+1. **Project Skeleton, Config & Architecture Alignment:**
+   - Python `src/` modular monolith backend skeleton (`FastAPI`, Pydantic Settings `.env` separation, health endpoints `/health/live` and `/health/ready`).
+   - Architecture and documentation aligned to a separate **React + TypeScript + Vite + Tailwind CSS** frontend communicating with FastAPI over REST (no frontend source code or Node packages installed in Phase 0; Phase 1+ Docker Compose topology defined for `db`, `api`, and `frontend`).
 2. **Database Schema & Migrations:**
-   - Alembic migrations for `documents`, `chunks` (HNSW vector index + German `tsvector` GIN index), `ingestion_jobs`, `query_logs`, and `feedback`.
-3. **Provider Interfaces:**
-   - Abstract Python protocols for `EmbeddingProvider` and `LLMClient` (supporting EU-hosted API and local endpoint adapters) + PII scrubber utility.
+   - Alembic migrations for core regulation, document version, page, section, paragraph, table, chunk, embedding (`Vector(384)`), and ingestion tracking tables on PostgreSQL 15 + `pgvector` 1.0.0.
+3. **Provider Interfaces & Security Boundaries:**
+   - Abstract Python protocols for `EmbeddingProvider` and `LLMClient` (`mock` offline test doubles; `local`/`eu_api` deferred), deterministic PII scrubber (`scrub_pii`), PII-safe logging filter, and outbound LLM PII boundary.
 4. **Golden Evaluation Dataset v1:**
    - Collect 3–5 publicly available German university *Studien- und Prüfungsordnungen* (including scanned annexes, *Studienverlaufsplan* tables, and diagrams).
    - Curate **≥ 80 annotated Q&A pairs** tagged by category: `prose`, `table`, `ocr_scan`, `figure`, and `unanswerable` (out-of-scope).
 
 ### Exit Criteria
-- `docker compose up` passes `/health` and `/ready` checks cleanly.
-- Alembic migrations apply idempotently on fresh PostgreSQL 16 + `pgvector`.
-- Golden Dataset v1 is versioned and automated evaluation script runs against mock/baseline outputs.
+- FastAPI `/health/live` and `/health/ready` checks pass against PostgreSQL 15 + `pgvector` 1.0.0.
+- Alembic initial schema migration applies cleanly on PostgreSQL 15 with least-privilege runtime/migration roles.
+- Architecture docs (`PRD`, `REQUIREMENTS`, `SYSTEM_ARCHITECTURE`, `TECH_STACK`, `ROADMAP`) align cleanly on React + FastAPI without frontend code bloat in Phase 0.
+- Golden Dataset v1 is versioned and automated evaluation harness validates against baseline/mock outputs.
 
 ---
 
@@ -53,9 +55,11 @@ flowchart LR
   - Hybrid dense (`pgvector`) + German lexical (`tsvector`) retrieval with Reciprocal Rank Fusion (RRF) and second-stage reranking.
   - Neighbor/parent `§` chunk expansion.
   - Pre- and post-generation abstention gates + deterministic `[C1]` citation verifier.
-- **UI & Security (`FR-UI-01` to `FR-UI-03`, `FR-ADM-01`, `NFR-*`):**
-  - Streamlit Chat UI with program/version selector, clickable citation inspector, verbatim quote drawer, rendered PDF page PNG viewer, persistent legal disclaimer, and feedback buttons.
-  - Token-protected Admin Upload & Diagnostics tab + PII scrubbing prior to log persistence.
+- **Frontend & Backend REST Integration (`FR-UI-01` to `FR-UI-04`, `FR-ADM-01`, `NFR-*`):**
+  - Implement typed FastAPI REST API contracts (chat query, citation metadata, controlled PDF page preview delivery, feedback submission, and protected admin document upload/ingestion diagnostics).
+  - Build the separate **React + TypeScript + Vite + Tailwind CSS** frontend communicating with FastAPI exclusively over REST: student Q&A chat, program/version selector, clickable citation inspector, verbatim evidence excerpt drawer, PDF page preview viewer, persistent legal disclaimer, and feedback controls.
+  - Token-protected Admin Upload & Ingestion Diagnostics view in React backed by authenticated FastAPI endpoints + PII scrubbing prior to logging and external LLM handoff.
+  - Add frontend unit/component tests and end-to-end REST API integration tests covering error/loading states and auth enforcement.
 
 ### Exit Criteria (MVP Release Gates)
 - Golden Dataset Benchmark passes: Faithfulness ≥ 95%, Citation Match ≥ 92%, Retrieval Recall@5 ≥ 88%, Safe Abstention ≥ 95%.

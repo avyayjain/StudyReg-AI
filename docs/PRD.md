@@ -50,7 +50,7 @@ To deliver reliable value early while avoiding premature complexity, StudyReg AI
 | **Retrieval & Orchestration** | Deterministic Hybrid RAG (Dense Vector + PostgreSQL Full-Text Search + Reranking) | LangChain/LangGraph multi-step agentic orchestration (query decomposition, cross-reference following, PO-version filtering) |
 | **Citation & Traceability** | Inline citations `[Doc, § X, S. Y]` + expandable verbatim excerpt + rendered PDF page preview | Bounding-box highlight overlays on the PDF page image + side-by-side comparison across regulation versions |
 | **Language Support** | German regulations & German queries (best-effort English queries via bilingual embeddings/LLM) | Native bilingual DE/EN UI, query translation, and glossary mapping (e.g., *Regelstudienzeit* ↔ Standard Period of Study) |
-| **User Interface** | Streamlit web UI (Chat + Citation Inspector + Admin Upload tab) | Role-separated Portal (Student Chat UI + Dedicated Admin Governance & Evaluation Dashboard) |
+| **User Interface** | React + TypeScript + Vite + Tailwind CSS SPA communicating with FastAPI over REST (Chat + Citation Inspector + Admin Upload & Ingestion Diagnostics) | Role-separated Portal views in the React application (Student Chat UI + Dedicated Admin Governance & Evaluation Dashboard) |
 | **Access & Auth** | Basic admin protection for ingestion endpoint; anonymous/session-scoped student Q&A | University SSO / Shibboleth / OIDC integration & role-based access control |
 
 ---
@@ -81,12 +81,14 @@ To deliver reliable value early while avoiding premature complexity, StudyReg AI
 ## 5. User Journeys
 
 ### Journey 1 (MVP): Student Verifies Exam Retake & Withdrawal Rules
-1. **Entry:** Anna opens the StudyReg AI Streamlit interface and selects her study program / regulation set (e.g., *B.Sc. Informatik – PO 2022*).
-2. **Query:** She asks: *"Wie oft darf ich eine Pflichtprüfung wiederholen und bis wann muss ich ein ärztliches Attest einreichen?"*
+1. **Entry:** Anna opens the StudyReg AI React web application in her browser and selects her study program / regulation set (e.g., *B.Sc. Informatik – PO 2022*).
+2. **Query:** The frontend sends her question over REST to FastAPI: *"Wie oft darf ich eine Pflichtprüfung wiederholen und bis wann muss ich ein ärztliches Attest einreichen?"*
 3. **Retrieval & Grounding:** The backend retrieves the relevant paragraphs covering *Wiederholung von Prüfungen* and *Versäumnis, Rücktritt, Täuschung*, including any tabular limits or footnotes.
-4. **Response & Verification:** StudyReg AI outputs a structured answer separating the two sub-questions, attaching clickable citations (e.g., `[PO Informatik 2022, § 15 Abs. 2, S. 12]` and `[§ 18 Abs. 3, S. 15]`).
-5. **Traceability Check:** Anna clicks the citation card in the right-hand inspector to view the verbatim extracted German text and the rendered PNG preview of page 12 and page 15 to verify the rule directly against the official PDF.
-6. **Disclaimer:** A persistent banner reminds her that the output is an informational aid and only the official PDF in the *Amtliche Bekanntmachungen* is legally binding.
+4. **Response & Verification:** FastAPI returns a verified, structured answer separating the two sub-questions with structured citations (e.g., `[PO Informatik 2022, § 15 Abs. 2, S. 12]` and `[§ 18 Abs. 3, S. 15]`), which the React UI renders as clickable citation pills alongside thumbs-up/thumbs-down feedback controls.
+5. **Traceability Check:** Anna clicks a citation card in the citation inspector panel; the frontend requests the verbatim extracted German excerpt and rendered PNG preview of page 12 or page 15 from controlled backend REST endpoints so she can verify the rule directly against the official PDF.
+6. **Disclaimer:** A persistent banner in the UI reminds her that the output is an informational aid and only the official PDF in the *Amtliche Bekanntmachungen* is legally binding.
+
+> **Frontend vs. Backend Responsibility (MVP):** The standalone React (`TypeScript` + `Vite` + `Tailwind CSS`) client handles presentation, user input, citation inspection UI, PDF preview rendering, legal disclaimers, feedback submission, and admin upload/diagnostics forms. It communicates exclusively with the FastAPI backend via typed REST API contracts (planned for Phase 1) and never accesses PostgreSQL, internal storage, or model providers directly.
 
 ### Journey 2 (MVP): Student Queries Tabular Curriculum Data
 1. **Query:** Anna asks: *"Welche Module und wie viele ECTS sind im 3. Semester laut Studienverlaufsplan vorgesehen?"*

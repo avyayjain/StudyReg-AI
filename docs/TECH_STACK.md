@@ -9,10 +9,10 @@
 
 | Layer | Selected Technology | Phase Introduced | Primary Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Language & Runtime** | **Python 3.11 / 3.12** | Phase 1 (MVP) | Unified language across PDF parsing, OCR, FastAPI backend, Streamlit UI, and future LangGraph agents |
-| **Backend API** | **FastAPI + Pydantic v2 + Uvicorn** | Phase 1 (MVP) | High-performance async REST API, request/response validation, SSE streaming, background ingestion triggers |
-| **Frontend UI** | **Streamlit** | Phase 1 (MVP) | Rapid, interactive chat UI, citation inspector, PDF page PNG viewer, and admin upload tab |
-| **Database & Vector Store** | **PostgreSQL 16 + `pgvector`** | Phase 1 (MVP) | Single ACID store for document metadata, chunks, HNSW vector search, German `tsvector` FTS, job state, and query telemetry |
+| **Backend Language & Runtime** | **Python 3.11** (`>=3.11,<3.13`) | Phase 0 (Implemented) | PDF parsing, OCR, FastAPI backend, database persistence, retrieval, and future LangGraph orchestration |
+| **Backend API** | **FastAPI + Pydantic v2 + Uvicorn** | Phase 0 (`/health/*`), Phase 1 (Domain REST APIs) | Typed REST APIs, request/response validation, centralized auth & CORS, background ingestion triggers |
+| **Frontend UI** | **React + TypeScript + Vite + Tailwind CSS** | Phase 0 (Aligned), Phase 1 (MVP UI Planned) | Standalone SPA for student chat, program/version filtering, citation & PDF preview inspector, feedback, and admin ingestion views over REST |
+| **Database & Vector Store** | **PostgreSQL 15 + `pgvector`** | Phase 0 (Implemented) | Single ACID store for document metadata, chunks, `Vector(384)` storage, German `tsvector` FTS, job state, and query telemetry |
 | **PDF Inspection & Rendering** | **PyMuPDF (`fitz`)** | Phase 1 (MVP) | Fast page classification (text vs. scanned vs. hybrid), rasterization at 300 DPI for OCR, and 150 DPI page preview PNGs |
 | **Layout & Table Parsing** | **Docling** | Phase 1 (MVP) | Deep layout analysis, multi-column reading order, heading hierarchy, and structured Markdown/HTML table extraction |
 | **OCR Engine** | **Tesseract OCR (`deu` + `eng`)** | Phase 1 (MVP) | Offline optical character recognition for scanned pages, stamped annexes, and rasterized diagram text |
@@ -32,11 +32,14 @@
 ### 2.2 FastAPI (Backend API & Orchestration Host)
 - **Why chosen:** Native `asyncio` support for non-blocking calls to PostgreSQL and external LLM/Embedding APIs, automatic OpenAPI documentation for frontend/integration contracts, and clean SSE streaming support (`StreamingResponse`) for fast perceived latency.
 - **Why not Flask or Django:** Flask lacks built-in async and Pydantic contract validation; Django's ORM and admin monolith add unnecessary ceremony when PostgreSQL + `pgvector` hybrid SQL queries are central.
-- **Important Constraint:** Streamlit communicates *only* with FastAPI over HTTP—never directly with PostgreSQL or the LLM—keeping business logic, PII scrubbing, auth, and citation verification strictly decoupled from the UI.
+- **Important Constraint:** The React frontend communicates *only* with FastAPI over HTTP/HTTPS REST—never directly with PostgreSQL, pgvector, backend files, or external LLM providers—keeping business logic, PII scrubbing, auth, and citation verification strictly decoupled from the browser client.
 
-### 2.3 Streamlit (Presentation Layer)
-- **Why chosen:** Allows rapid delivery of an expressive MVP UI with chat components (`st.chat_message`), two-column citation inspection (`st.columns` + `st.image` for PDF page PNGs), and an admin upload panel without maintaining a separate React/TypeScript build pipeline.
-- **Trade-off & Exit Path:** Streamlit is ideal for internal pilots and early university rollouts, though less suited for heavy custom theming or 1,000+ concurrent unauthenticated users. Because all RAG logic lives behind FastAPI, Streamlit can be swapped for a React/Next.js frontend in Phase 3 without touching the backend.
+### 2.3 React + TypeScript + Vite + Tailwind CSS (Presentation Layer)
+- **Why chosen as the MVP frontend:**
+  - **Clean Frontend/Backend Decoupling:** Separates interactive student chat, PDF page preview inspection, and admin upload workflows cleanly from the Python RAG/database modular monolith across explicit REST boundaries.
+  - **Type Safety Across the API Boundary (`TypeScript`):** Frontend request/response interfaces align directly with FastAPI Pydantic v2 contracts (planned in Phase 1), ensuring consistent handling of citations, loading states, abstentions, and structured errors.
+  - **Fast Tooling Without Framework Bloat (`Vite` + `Tailwind CSS`):** Vite delivers rapid local dev HMR and lightweight static production builds without requiring a Next.js SSR server; Tailwind CSS enables accessible, responsive German/English regulatory UI styling without extra heavy component libraries or global state frameworks (such as Redux).
+- **Engineering Discipline:** Frontend state remains localized to React components/hooks; no database credentials, storage paths, or provider API keys ever exist in the frontend codebase or build output. (Phase 0 establishes architecture alignment only; frontend packages and source code are introduced in Phase 1.)
 
 ### 2.4 PostgreSQL 16 + `pgvector` (Unified Storage & Hybrid Search)
 - **Why chosen over a separate Vector DB (Qdrant/Pinecone/Weaviate) + Elasticsearch:**
@@ -81,12 +84,12 @@ No single PDF library handles all four StudyReg AI document traits (prose, table
     - Amendment conflict checking and self-reflective grounding verification loops.
   - **LangChain** provides standardized tool wrappers, structured output parsers, and callback tracing (e.g., OpenTelemetry/Langfuse-compatible hooks) around those LangGraph nodes.
 
-### 2.9 Docker & Docker Compose
-- **Why chosen:** Tesseract binary dependencies (`tesseract-ocr-deu`), Poppler/PyMuPDF native libs, Docling model weights, PostgreSQL + `pgvector` extension, FastAPI, and Streamlit must run identically across developer laptops and university VMs.
-- **Compose Topology (MVP):**
-  1. `db`: `pgvector/pgvector:pg16` with persistent named volume.
+### 2.9 Docker & Docker Compose (Planned for Phase 1+ Deployment)
+- **Why chosen:** Tesseract binary dependencies (`tesseract-ocr-deu`), PyMuPDF native libs, Docling model weights, PostgreSQL + `pgvector` extension, FastAPI, and built React/Vite static frontend assets must deploy reproducibly across developer laptops and university VMs (Phase 0 runs Python and PostgreSQL 15 natively within the 10 GB storage budget).
+- **Planned Compose Topology (MVP):**
+  1. `db`: PostgreSQL 15+ with `pgvector` and persistent named volume.
   2. `api`: FastAPI + ingestion pipeline (with Tesseract `deu+eng` installed) + persistent `/data` volume for uploaded PDFs and rendered page PNGs.
-  3. `ui`: Streamlit frontend container communicating with `api` over internal Docker network.
+  3. `frontend`: Built React + TypeScript + Vite + Tailwind CSS static bundle (served separately or proxying `/api/*` to `api` over HTTP/HTTPS REST).
 - **Scaling Note (Phase 2+):** Split the async ingestion worker into a separate `worker` service (still sharing the `api` image) so heavy Docling/OCR jobs never compete with online FastAPI query CPU/RAM.
 
 ---
