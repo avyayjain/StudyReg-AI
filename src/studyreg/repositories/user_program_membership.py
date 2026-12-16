@@ -108,6 +108,7 @@ class UserProgramMembershipRepository:
         *,
         user_id: uuid.UUID,
         now_utc: datetime | None = None,
+        for_update: bool = False,
     ) -> list[tuple[UserProgramMembership, uuid.UUID]]:
         """Return active, unexpired `(membership, institution_id)` pairs for `user_id`."""
         check_time = _normalize_utc(now_utc)
@@ -124,6 +125,10 @@ class UserProgramMembershipRepository:
             )
             .order_by(UserProgramMembership.study_program_id.asc())
         )
+        if for_update:
+            stmt = stmt.with_for_update(of=UserProgramMembership).execution_options(
+                populate_existing=True
+            )
         return [(row[0], row[1]) for row in session.execute(stmt).all()]
 
     def list_active_for_program(

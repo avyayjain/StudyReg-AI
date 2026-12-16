@@ -66,9 +66,16 @@ def get_configure_kwargs(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _attach_runtime_attributes(cfg: Settings) -> None:
+    if _has_alembic_context():
+        context.config.attributes["studyreg_runtime_role"] = cfg.DATABASE_USER
+        context.config.attributes["studyreg_application_schema"] = cfg.DATABASE_SCHEMA
+
+
 def run_migrations_offline(settings: Settings | None = None) -> None:
     """Run migrations in 'offline' mode without a live database connection."""
     cfg = settings or get_settings()
+    _attach_runtime_attributes(cfg)
     # Offline mode only needs the dialect and redacted connection metadata.
     offline_url = cfg.get_sqlalchemy_url(for_migration=True).render_as_string(hide_password=True)
     context.configure(
@@ -85,6 +92,7 @@ def run_migrations_offline(settings: Settings | None = None) -> None:
 def run_migrations_online(settings: Settings | None = None) -> None:
     """Run migrations in 'online' mode using the dedicated synchronous migration engine."""
     cfg = settings or get_settings()
+    _attach_runtime_attributes(cfg)
     connectable = build_migration_engine(cfg)
 
     try:

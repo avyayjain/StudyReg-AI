@@ -181,7 +181,12 @@ class MembershipAdministrationService:
         target_user_id: uuid.UUID,
         membership_id: uuid.UUID,
     ) -> tuple[UserProgramMembership, StudyProgram]:
-        target_user = self._user_repo.get_by_id(session, target_user_id)
+        target_user = self._user_repo.get_by_id(
+            session,
+            target_user_id,
+            for_update=True,
+            populate_existing=True,
+        )
         if target_user is None:
             raise MembershipNotFoundError(
                 "Target user was not found.",
@@ -345,7 +350,17 @@ class MembershipAdministrationService:
         if previous_role == normalized_role.value:
             return MembershipRecordSummary.from_models(membership, program)
 
+        now_utc = datetime.now(UTC)
+        if membership.expires_at is not None and membership.expires_at <= now_utc:
+            raise InvalidMembershipTransitionError(
+                "Cannot change role of an expired membership without extending or "
+                "clearing expires_at.",
+                error_code="MEMBERSHIP_EXPIRED",
+            )
+
         membership.role = normalized_role.value
+        membership.granted_by_user_id = actor.user_id
+        membership.granted_at = now_utc
         updated = self._membership_repo.flush_changes(session, membership)
 
         metadata: dict[str, object] = {
@@ -401,6 +416,8 @@ class MembershipAdministrationService:
             return MembershipRecordSummary.from_models(membership, program)
 
         membership.expires_at = normalized_expiry
+        membership.granted_by_user_id = actor.user_id
+        membership.granted_at = now_utc
         updated = self._membership_repo.flush_changes(session, membership)
 
         metadata: dict[str, object] = {
@@ -609,6 +626,9 @@ class MembershipAdministrationService:
                 )
                 previous_expiry = membership.expires_at
                 membership.expires_at = normalized_expiry
+                if previous_expiry != normalized_expiry:
+                    membership.granted_by_user_id = actor.user_id
+                    membership.granted_at = now_utc
                 self._membership_repo.flush_changes(session, membership)
                 if previous_expiry != normalized_expiry:
                     audit_actor = self._require_admin_actor(actor, request_id=request_id)
@@ -669,6 +689,19 @@ class MembershipAdministrationService:
                 )
             return summary
 
+        if expires_at is not _UNSET and (
+            membership.expires_at is not None and membership.expires_at <= datetime.now(UTC)
+        ):
+            summary = self.update_expiry(
+                session,
+                actor=actor,
+                target_user_id=target_user_id,
+                membership_id=membership_id,
+                expires_at=expires_at,  # type: ignore[arg-type]
+                reason_code=reason_code,
+                request_id=request_id,
+            )
+            expires_at = _UNSET
         if role is not None:
             summary = self.change_role(
                 session,

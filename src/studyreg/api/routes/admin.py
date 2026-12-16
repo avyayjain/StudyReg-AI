@@ -342,7 +342,7 @@ def admin_list_audit_logs(
     resource_id: uuid.UUID | None = None,
     institution_id: uuid.UUID | None = None,
     study_program_id: uuid.UUID | None = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> SecurityAuditLogListResponse | JSONResponse:
     """List append-only security audit records with deterministic ordering and pagination."""

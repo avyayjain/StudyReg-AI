@@ -19,6 +19,7 @@ from studyreg.api.dependencies import get_document_storage
 from studyreg.config import Settings
 from studyreg.db import create_db_engine, create_session_factory
 from studyreg.models import (
+    ApplicabilityScope,
     AuditActorType,
     AuditOutcome,
     GlobalRole,
@@ -154,6 +155,7 @@ def _seed_version_and_admin(
             id=uuid.uuid4(),
             institution_id=inst.id,
             title=f"Stage2CB Endpoint Test {uuid.uuid4().hex[:8]}",
+            applicability_scope=ApplicabilityScope.INSTITUTION_WIDE.value,
         )
         ver = RegulationVersion(
             id=uuid.uuid4(),

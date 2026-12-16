@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -39,6 +40,7 @@ from studyreg.models import (
     User,
     UserProgramMembership,
 )
+from studyreg.repositories.security_audit_log import MAX_AUDIT_LIST_LIMIT
 from studyreg.schemas import GrantMembershipRequest, PatchMembershipRequest
 from studyreg.security import (
     REDACTED_EMAIL,
@@ -59,6 +61,7 @@ from studyreg.services import (
     MembershipAdministrationService,
     MembershipRecordSummary,
     MembershipValidationError,
+    RegistrationIntegrityError,
     SecurityAuditService,
     UploadOrchestrationService,
 )
@@ -596,14 +599,221 @@ def test_me_and_programs_routes_enforce_auth_and_hide_sensitive_fields(
         assert len(client.get("/api/v1/programs").json()["items"]) == 2
         assert client.get(f"/api/v1/admin/users/{student.user_id}/memberships").status_code == 200
         assert client.get("/api/v1/admin/audit-logs").status_code == 200
+        assert client.get("/api/v1/admin/audit-logs?limit=100").status_code == 200
+        assert client.get("/api/v1/admin/audit-logs?limit=101").status_code == 422
 
 
-def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
-    """UploadOrchestrationService enforces program_specific, shared, and inst-wide scopes."""
+def test_audit_pagination_maximum_is_100() -> None:
+    """Repository and SecurityAuditService enforce MAX_AUDIT_LIST_LIMIT == 100."""
+    assert MAX_AUDIT_LIST_LIMIT == 100
+    from studyreg.repositories import SecurityAuditLogRepository
+
+    repo = SecurityAuditLogRepository()
+    svc = SecurityAuditService(audit_repo=repo)
+    session = _DummySession()
+
+    with pytest.raises(ValueError):
+        repo.list_logs(session, limit=101)  # type: ignore[arg-type]
+    with pytest.raises(AuditLoggingError):
+        svc.list_logs(session, limit=101)  # type: ignore[arg-type]
+
+
+def test_membership_attribution_updates_on_role_and_expiry_and_preserves_on_status_only() -> None:
+    """Role/expiry edits update granted_by_user_id/granted_at; status-only edits preserve them."""
     now = datetime.now(UTC)
     inst_id = uuid.uuid4()
+    prog_id = uuid.uuid4()
+    target_user_id = uuid.uuid4()
+    admin_one = _human_admin()
+    admin_two = HumanPrincipal(
+        user_id=uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc"),
+        issuer="https://dev.studyreg.local",
+        external_subject="admin-two-sub",
+        global_role=GlobalRole.PLATFORM_ADMIN,
+        is_active=True,
+        memberships=(),
+        token_expires_at=now + timedelta(hours=1),
+    )
+
+    inst = Institution(id=inst_id, name="HTW Berlin", is_active=True)
+    prog = StudyProgram(
+        id=prog_id,
+        institution_id=inst_id,
+        program_code="MPMD",
+        title="M.Sc. MPMD",
+        degree_type="master",
+        default_language="en",
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    target_user = User(
+        id=target_user_id,
+        issuer="https://dev.studyreg.local",
+        external_subject="user-attr",
+        global_role=None,
+        is_active=True,
+    )
+    memberships: dict[uuid.UUID, UserProgramMembership] = {}
+    audits: list[SecurityAuditLog] = []
+
+    class _UserRepo:
+        def get_by_id(self, _s: Any, uid: uuid.UUID, **_kw: Any) -> User | None:
+            return target_user if uid == target_user_id else None
+
+    class _ProgRepo:
+        def get_by_id(self, _s: Any, pid: uuid.UUID, **_kw: Any) -> StudyProgram | None:
+            return prog if pid == prog_id else None
+
+    class _InstRepo:
+        def get_by_id(self, _s: Any, iid: uuid.UUID, **_kw: Any) -> Institution | None:
+            return inst if iid == inst_id else None
+
+    class _MemRepo:
+        def get_membership(
+            self, _s: Any, *, user_id: uuid.UUID, study_program_id: uuid.UUID, **_kw: Any
+        ) -> UserProgramMembership | None:
+            for item in memberships.values():
+                if item.user_id == user_id and item.study_program_id == study_program_id:
+                    return item
+            return None
+
+        def get_by_id(self, _s: Any, mid: uuid.UUID, **_kw: Any) -> UserProgramMembership | None:
+            return memberships.get(mid)
+
+        def create(self, _s: Any, m: UserProgramMembership) -> UserProgramMembership:
+            m.id = uuid.uuid4()
+            m.created_at = now
+            m.updated_at = now
+            memberships[m.id] = m
+            return m
+
+        def flush_changes(self, _s: Any, m: UserProgramMembership) -> UserProgramMembership:
+            m.updated_at = datetime.now(UTC)
+            return m
+
+    class _AuditRepo:
+        def append(self, _s: Any, entry: SecurityAuditLog) -> SecurityAuditLog:
+            entry.id = uuid.uuid4()
+            audits.append(entry)
+            return entry
+
+    svc = MembershipAdministrationService(
+        user_repo=_UserRepo(),  # type: ignore[arg-type]
+        program_repo=_ProgRepo(),  # type: ignore[arg-type]
+        institution_repo=_InstRepo(),  # type: ignore[arg-type]
+        membership_repo=_MemRepo(),  # type: ignore[arg-type]
+        audit_service=SecurityAuditService(audit_repo=_AuditRepo()),  # type: ignore[arg-type]
+    )
+    session = _DummySession()
+
+    initial_exp = now + timedelta(days=20)
+    granted = svc.grant_membership(
+        session,  # type: ignore[arg-type]
+        actor=admin_one,
+        target_user_id=target_user_id,
+        study_program_id=prog_id,
+        role=ProgramMembershipRole.STUDENT,
+        expires_at=initial_exp,
+    )
+    assert granted.granted_by_user_id == admin_one.user_id
+    t_initial = granted.granted_at
+
+    # No-op role and expiry updates preserve old attribution and emit no audit.
+    noop_role = svc.change_role(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+        role=ProgramMembershipRole.STUDENT,
+    )
+    noop_exp = svc.update_expiry(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+        expires_at=initial_exp,
+    )
+    assert noop_role.granted_by_user_id == admin_one.user_id
+    assert noop_exp.granted_at == t_initial
+    assert len(audits) == 1
+
+    # Status-only suspend / reactivate / revoke preserve attribution.
+    suspended = svc.suspend_membership(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+    )
+    assert suspended.granted_by_user_id == admin_one.user_id
+    assert suspended.granted_at == t_initial
+
+    reactivated = svc.reactivate_membership(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+    )
+    assert reactivated.granted_by_user_id == admin_one.user_id
+    assert reactivated.granted_at == t_initial
+
+    # Actual change_role replaces attribution.
+    role_updated = svc.change_role(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+        role=ProgramMembershipRole.FACULTY,
+    )
+    assert role_updated.granted_by_user_id == admin_two.user_id
+    assert role_updated.granted_at >= t_initial
+
+    # Actual update_expiry replaces attribution back to admin_one.
+    exp_updated = svc.update_expiry(
+        session,  # type: ignore[arg-type]
+        actor=admin_one,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+        expires_at=now + timedelta(days=60),
+    )
+    assert exp_updated.granted_by_user_id == admin_one.user_id
+
+    # Expired reactivation + expiry clear via apply_patch updates attribution to admin_two.
+    stored = memberships[granted.id]
+    stored.status = MembershipStatus.SUSPENDED.value
+    stored.granted_at = now - timedelta(days=2)
+    stored.expires_at = now - timedelta(minutes=5)
+    patched = svc.apply_patch(
+        session,  # type: ignore[arg-type]
+        actor=admin_two,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+        status=MembershipStatus.ACTIVE,
+        expires_at=None,
+    )
+    assert patched.granted_by_user_id == admin_two.user_id
+    assert patched.expires_at is None
+    assert patched.granted_at >= exp_updated.granted_at
+
+    # Status-only revoke preserves admin_two.
+    revoked = svc.revoke_membership(
+        session,  # type: ignore[arg-type]
+        actor=admin_one,
+        target_user_id=target_user_id,
+        membership_id=granted.id,
+    )
+    assert revoked.granted_by_user_id == admin_two.user_id
+    assert revoked.granted_at == patched.granted_at
+
+
+def test_upload_orchestration_enforces_scope_rbac_and_applicability_unit(tmp_path: Path) -> None:
+    """UploadOrchestrationService enforces fresh auth, applicability integrity, and scope RBAC."""
+    now = datetime.now(UTC)
+    inst_id = uuid.uuid4()
+    other_inst_id = uuid.uuid4()
     prog_a = uuid.uuid4()
     prog_b = uuid.uuid4()
+    prog_foreign = uuid.uuid4()
     ver_id = uuid.uuid4()
     reg_id = uuid.uuid4()
 
@@ -612,6 +822,7 @@ def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
         institution_id=inst_id,
         role=ProgramMembershipRole.PROGRAM_COORDINATOR,
     )
+    admin = _human_admin()
     audit_events: list[SecurityAuditLog] = []
 
     class _FakeVersionRepo:
@@ -627,7 +838,11 @@ def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
             return None
 
     def _make_service(
-        scope: ApplicabilityScope, linked: list[uuid.UUID]
+        scope: ApplicabilityScope | str,
+        links: list[ProgramRegulationApplicability],
+        *,
+        actor_principal: HumanPrincipal = coord_a,
+        missing_programs: set[uuid.UUID] | None = None,
     ) -> UploadOrchestrationService:
         storage = LocalDocumentStorage(
             data_dir=tmp_path / "data",
@@ -636,31 +851,106 @@ def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
         )
         storage.ensure_storage_roots()
 
+        all_programs = {
+            prog_a: StudyProgram(
+                id=prog_a,
+                institution_id=inst_id,
+                program_code="A",
+                title="Program A",
+                degree_type="master",
+                default_language="en",
+                is_active=True,
+            ),
+            prog_b: StudyProgram(
+                id=prog_b,
+                institution_id=inst_id,
+                program_code="B",
+                title="Program B",
+                degree_type="master",
+                default_language="en",
+                is_active=True,
+            ),
+            prog_foreign: StudyProgram(
+                id=prog_foreign,
+                institution_id=other_inst_id,
+                program_code="F",
+                title="Foreign Program",
+                degree_type="master",
+                default_language="en",
+                is_active=True,
+            ),
+        }
+
         class _FakeRegRepo:
-            def get_by_id(self, _s: Any, rid: uuid.UUID) -> Regulation | None:
+            def get_by_id(self, _s: Any, rid: uuid.UUID) -> Any:
                 if rid == reg_id:
-                    return Regulation(
+                    if isinstance(scope, ApplicabilityScope):
+                        return Regulation(
+                            id=reg_id,
+                            institution_id=inst_id,
+                            title="Test Reg",
+                            applicability_scope=scope.value,
+                        )
+                    return SimpleNamespace(
                         id=reg_id,
                         institution_id=inst_id,
                         title="Test Reg",
-                        applicability_scope=scope.value,
+                        applicability_scope=scope,
                     )
                 return None
 
         class _FakeAppRepo:
+            def lock_regulation(self, _s: Any, rid: uuid.UUID) -> Regulation | None:
+                return _FakeRegRepo().get_by_id(_s, rid)
+
             def list_links_for_regulation(
                 self, _s: Any, rid: uuid.UUID
             ) -> list[ProgramRegulationApplicability]:
-                return [
-                    ProgramRegulationApplicability(
-                        regulation_id=rid,
-                        study_program_id=pid,
-                        institution_id=inst_id,
-                        regulation_applicability_scope=scope.value,
-                        is_primary=False,
+                return list(links)
+
+        class _FakeProgRepo:
+            def list_by_ids(self, _s: Any, ids: list[uuid.UUID], **_kw: Any) -> list[StudyProgram]:
+                skip = missing_programs or set()
+                return [all_programs[pid] for pid in ids if pid in all_programs and pid not in skip]
+
+        class _FakeUserRepo:
+            def get_by_id(self, _s: Any, uid: uuid.UUID, **_kw: Any) -> User | None:
+                if uid != actor_principal.user_id:
+                    return None
+                return User(
+                    id=actor_principal.user_id,
+                    issuer=actor_principal.issuer,
+                    external_subject=actor_principal.external_subject,
+                    global_role=(
+                        actor_principal.global_role.value
+                        if actor_principal.global_role is not None
+                        else None
+                    ),
+                    is_active=actor_principal.is_active,
+                )
+
+        class _FakeMembershipRepo:
+            def get_active_for_user(
+                self, _s: Any, *, user_id: uuid.UUID, **_kw: Any
+            ) -> list[tuple[UserProgramMembership, uuid.UUID]]:
+                if user_id != actor_principal.user_id:
+                    return []
+                rows: list[tuple[UserProgramMembership, uuid.UUID]] = []
+                for g in actor_principal.memberships:
+                    rows.append(
+                        (
+                            UserProgramMembership(
+                                user_id=user_id,
+                                study_program_id=g.study_program_id,
+                                role=g.role.value,
+                                status=g.status.value,
+                                granted_at=g.granted_at,
+                                expires_at=g.expires_at,
+                            ),
+                            g.institution_id,
+                        )
                     )
-                    for pid in linked
-                ]
+                return rows
 
         class _FakeAuditRepo:
             def append(self, _s: Any, entry: SecurityAuditLog) -> SecurityAuditLog:
@@ -673,11 +963,33 @@ def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
             version_repo=_FakeVersionRepo(),  # type: ignore[arg-type]
             regulation_repo=_FakeRegRepo(),  # type: ignore[arg-type]
             applicability_repo=_FakeAppRepo(),  # type: ignore[arg-type]
+            program_repo=_FakeProgRepo(),  # type: ignore[arg-type]
+            user_repo=_FakeUserRepo(),  # type: ignore[arg-type]
+            membership_repo=_FakeMembershipRepo(),  # type: ignore[arg-type]
             security_audit_service=SecurityAuditService(audit_repo=_FakeAuditRepo()),  # type: ignore[arg-type]
         )
 
+    def _link(
+        pid: uuid.UUID,
+        scope: ApplicabilityScope | str,
+        *,
+        link_inst_id: uuid.UUID = inst_id,
+    ) -> Any:
+        return SimpleNamespace(
+            regulation_id=reg_id,
+            study_program_id=pid,
+            institution_id=link_inst_id,
+            regulation_applicability_scope=(
+                scope.value if isinstance(scope, ApplicabilityScope) else scope
+            ),
+            is_primary=False,
+        )
+
     # 1. Shared regulation across A and B rejects coordinator who only holds A.
-    shared_svc = _make_service(ApplicabilityScope.SHARED, [prog_a, prog_b])
+    shared_svc = _make_service(
+        ApplicabilityScope.SHARED,
+        [_link(prog_a, ApplicabilityScope.SHARED), _link(prog_b, ApplicabilityScope.SHARED)],
+    )
     with pytest.raises(CoordinatorAuthorizationError):
         shared_svc.upload_and_register(
             regulation_version_id=ver_id,
@@ -700,5 +1012,106 @@ def test_upload_orchestration_enforces_scope_rbac_unit(tmp_path: Path) -> None:
             actor=coord_a,
         )
 
-    assert len(audit_events) == 2
-    assert all(ev.action == "document.uploaded" and ev.outcome == "denied" for ev in audit_events)
+    # 3. Structural applicability failures fail closed for BOTH Coordinator and Platform Admin!
+    invalid_cases: list[
+        tuple[ApplicabilityScope | str, list[ProgramRegulationApplicability], set[uuid.UUID]]
+    ] = [
+        (ApplicabilityScope.PROGRAM_SPECIFIC, [], set()),
+        (
+            ApplicabilityScope.PROGRAM_SPECIFIC,
+            [
+                _link(prog_a, ApplicabilityScope.PROGRAM_SPECIFIC),
+                _link(prog_b, ApplicabilityScope.PROGRAM_SPECIFIC),
+            ],
+            set(),
+        ),
+        (
+            ApplicabilityScope.SHARED,
+            [_link(prog_a, ApplicabilityScope.SHARED)],
+            set(),
+        ),
+        (
+            ApplicabilityScope.SHARED,
+            [_link(prog_a, ApplicabilityScope.SHARED), _link(prog_a, ApplicabilityScope.SHARED)],
+            set(),
+        ),
+        (
+            ApplicabilityScope.INSTITUTION_WIDE,
+            [_link(prog_a, ApplicabilityScope.INSTITUTION_WIDE)],
+            set(),
+        ),
+        (
+            ApplicabilityScope.PROGRAM_SPECIFIC,
+            [_link(prog_foreign, ApplicabilityScope.PROGRAM_SPECIFIC)],
+            set(),
+        ),
+        (
+            ApplicabilityScope.PROGRAM_SPECIFIC,
+            [_link(prog_foreign, ApplicabilityScope.PROGRAM_SPECIFIC, link_inst_id=other_inst_id)],
+            set(),
+        ),
+        (
+            ApplicabilityScope.PROGRAM_SPECIFIC,
+            [_link(prog_a, ApplicabilityScope.PROGRAM_SPECIFIC)],
+            {prog_a},
+        ),
+        ("bogus_scope", [], set()),
+    ]
+    for scope_val, link_list, missing_set in invalid_cases:
+        for caller in (coord_a, admin):
+            svc_bad = _make_service(
+                scope_val,
+                link_list,
+                actor_principal=caller,
+                missing_programs=missing_set,
+            )
+            with pytest.raises(RegistrationIntegrityError):
+                svc_bad.upload_and_register(
+                    regulation_version_id=ver_id,
+                    language="de",
+                    document_type="original",
+                    original_filename="spo.pdf",
+                    chunks=[b"%PDF-1.4\n%%EOF\n"],
+                    actor=caller,
+                )
+
+
+def test_audit_privilege_migration_resolves_custom_runtime_role_safely(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Offline Alembic SQL for 1055a820011e quotes and targets the configured DATABASE_USER."""
+    from pathlib import Path as _Path
+
+    from alembic import command as alembic_command
+    from alembic.config import Config
+
+    from studyreg.config import get_settings
+
+    project_root = _Path(__file__).resolve().parents[2]
+    try:
+        for role_name in ("studyreg_app", "custom_runtime_role"):
+            monkeypatch.setenv("DATABASE_USER", role_name)
+            get_settings.cache_clear()
+            capsys.readouterr()
+
+            cfg = Config(str(project_root / "alembic.ini"))
+            alembic_command.upgrade(cfg, "8a7fd822fa89:1055a820011e", sql=True)
+            alembic_command.downgrade(cfg, "1055a820011e:8a7fd822fa89", sql=True)
+
+            rendered_sql = capsys.readouterr().out
+            expected_table = '"studyreg"."security_audit_logs"'
+            expected_role = f'"{role_name}"'
+            assert (
+                f"REVOKE ALL PRIVILEGES ON TABLE {expected_table} FROM {expected_role}"
+                in rendered_sql
+            )
+            assert (
+                f"GRANT SELECT, INSERT ON TABLE {expected_table} TO {expected_role}" in rendered_sql
+            )
+            assert (
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {expected_table} TO {expected_role}"
+                in rendered_sql
+            )
+    finally:
+        get_settings.cache_clear()

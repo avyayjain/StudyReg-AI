@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from studyreg.models import AuditActorType, AuditOutcome, SecurityAuditLog
 from studyreg.repositories.exceptions import raise_translated_integrity_error
 
-MAX_AUDIT_LIST_LIMIT = 200
+MAX_AUDIT_LIST_LIMIT = 100
 
 
 def _validate_pagination(limit: int, offset: int) -> tuple[int, int]:

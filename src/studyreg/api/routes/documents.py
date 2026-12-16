@@ -16,7 +16,7 @@ from studyreg.api.dependencies import (
 )
 from studyreg.models import DocumentType
 from studyreg.schemas import DocumentUploadResponse
-from studyreg.security import AuthorizationError, HumanPrincipal
+from studyreg.security import AuthenticationError, AuthorizationError, HumanPrincipal
 from studyreg.services import (
     AmbiguousRegistrationError,
     DuplicateRegistrationError,
@@ -46,9 +46,18 @@ def _iter_upload_chunks(upload_file: UploadFile) -> Iterator[bytes]:
 
 
 def map_upload_error_to_response(
-    exc: AuthorizationError | ServiceError | StorageError,
+    exc: AuthenticationError | AuthorizationError | ServiceError | StorageError,
 ) -> JSONResponse:
-    """Translate upload authorization, service, and storage exceptions safely."""
+    """Translate upload auth, authorization, service, and storage exceptions safely."""
+    if isinstance(exc, AuthenticationError):
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={
+                "detail": "Missing or invalid authentication credentials.",
+                "error_code": exc.error_code,
+            },
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     if isinstance(exc, AuthorizationError):
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -148,7 +157,7 @@ def upload_document(
             actor=principal,
             request_id=request_id,
         )
-    except (AuthorizationError, ServiceError, StorageError) as exc:
+    except (AuthenticationError, AuthorizationError, ServiceError, StorageError) as exc:
         return map_upload_error_to_response(exc)
     finally:
         file.file.close()

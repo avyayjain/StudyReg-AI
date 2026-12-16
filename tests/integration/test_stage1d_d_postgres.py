@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
@@ -9,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine, pool, text
@@ -23,23 +26,39 @@ from studyreg.models import (
     AuditOutcome,
     GlobalRole,
     Institution,
+    MembershipStatus,
     ProgramMembershipRole,
     ProgramRegulationApplicability,
     Regulation,
     RegulationVersion,
     SecurityAuditLog,
     StudyProgram,
+    UploadIntentStatus,
     User,
 )
-from studyreg.repositories import SecurityAuditLogRepository, UserProgramMembershipRepository
-from studyreg.security import issue_dev_token
+from studyreg.repositories import (
+    SecurityAuditLogRepository,
+    UserProgramMembershipRepository,
+)
+from studyreg.security import (
+    AuthenticationError,
+    CoordinatorAuthorizationError,
+    HumanPrincipal,
+    InactiveUserError,
+    InstitutionWideForbiddenError,
+    ProgramMembershipGrant,
+    issue_dev_token,
+)
 from studyreg.services import (
     AuditActorContext,
     AuditLoggingError,
     DuplicateMembershipError,
     MembershipAdministrationService,
+    RegistrationIntegrityError,
     SecurityAuditService,
+    UploadOrchestrationService,
 )
+from studyreg.storage import LocalDocumentStorage
 
 pytestmark = pytest.mark.integration
 
@@ -915,6 +934,13 @@ def test_end_to_end_protected_endpoints_membership_lifecycle_and_upload_cutover(
             assert coord_user.external_subject not in audit_resp.text
             assert student_user.external_subject not in audit_resp.text
             assert coord_mem_id  # referenced cleanly
+
+            # Audit API rejects limit=101 cleanly with 422.
+            over_limit = client.get(
+                "/api/v1/admin/audit-logs?limit=101",
+                headers={"Authorization": f"Bearer {admin_jwt}"},
+            )
+            assert over_limit.status_code == 422
     finally:
         _cleanup(
             migrator_factory,
@@ -925,6 +951,630 @@ def test_end_to_end_protected_endpoints_membership_lifecycle_and_upload_cutover(
             ver_ids=ver_ids,
             doc_ids=doc_ids,
             audit_ids=[],
+        )
+        runtime_engine.dispose()
+        migrator_engine.dispose()
+
+
+def test_membership_attribution_lifecycle_on_live_postgres(tmp_path: Path) -> None:
+    """Verify granted_by_user_id and granted_at update on role/expiry changes on PostgreSQL."""
+    settings = _build_settings(tmp_path)
+    _check_pg_ready(settings)
+
+    runtime_engine = create_db_engine(settings)
+    runtime_factory = create_session_factory(runtime_engine)
+    migrator_engine = create_engine(
+        settings.get_sqlalchemy_url(for_migration=True),
+        poolclass=pool.NullPool,
+        connect_args={"options": "-csearch_path=public"},
+    )
+    migrator_factory = create_session_factory(migrator_engine)
+
+    inst_ids: list[uuid.UUID] = []
+    prog_ids: list[uuid.UUID] = []
+    user_ids: list[uuid.UUID] = []
+
+    try:
+        with runtime_factory() as session:
+            inst = Institution(id=uuid.uuid4(), name=f"Attr Inst {uuid.uuid4().hex[:8]}")
+            prog = StudyProgram(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                program_code=f"AT-{uuid.uuid4().hex[:6]}",
+                title="Attribution Prog",
+                degree_type="master",
+                default_language="en",
+            )
+            admin_a = User(
+                id=uuid.uuid4(),
+                issuer=DEV_JWT_ISSUER,
+                external_subject=f"adma-{uuid.uuid4().hex[:8]}",
+                global_role=GlobalRole.PLATFORM_ADMIN.value,
+                is_active=True,
+            )
+            admin_b = User(
+                id=uuid.uuid4(),
+                issuer=DEV_JWT_ISSUER,
+                external_subject=f"admb-{uuid.uuid4().hex[:8]}",
+                global_role=GlobalRole.PLATFORM_ADMIN.value,
+                is_active=True,
+            )
+            target = User(
+                id=uuid.uuid4(),
+                issuer=DEV_JWT_ISSUER,
+                external_subject=f"tgt-{uuid.uuid4().hex[:8]}",
+                global_role=None,
+                is_active=True,
+            )
+            session.add_all([inst, prog, admin_a, admin_b, target])
+            session.commit()
+            inst_ids.append(inst.id)
+            prog_ids.append(prog.id)
+            user_ids.extend([admin_a.id, admin_b.id, target.id])
+
+        p_a = _to_admin_principal(admin_a.id, admin_a.external_subject)
+        p_b = _to_admin_principal(admin_b.id, admin_b.external_subject)
+        svc = MembershipAdministrationService()
+
+        with runtime_factory() as session:
+            created = svc.grant_membership(
+                session,
+                actor=p_a,
+                target_user_id=target.id,
+                study_program_id=prog.id,
+                role=ProgramMembershipRole.STUDENT,
+                expires_at=datetime.now(UTC) + timedelta(days=5),
+            )
+            session.commit()
+            t0 = created.granted_at
+            assert created.granted_by_user_id == admin_a.id
+
+        # Status-only suspend and reactivate by Admin B preserve Admin A attribution.
+        with runtime_factory() as session:
+            suspended = svc.suspend_membership(
+                session,
+                actor=p_b,
+                target_user_id=target.id,
+                membership_id=created.id,
+            )
+            session.commit()
+            assert suspended.granted_by_user_id == admin_a.id
+            assert suspended.granted_at == t0
+
+        with runtime_factory() as session:
+            reactivated = svc.reactivate_membership(
+                session,
+                actor=p_b,
+                target_user_id=target.id,
+                membership_id=created.id,
+            )
+            session.commit()
+            assert reactivated.granted_by_user_id == admin_a.id
+            assert reactivated.granted_at == t0
+
+        # Role change by Admin B replaces attribution and timestamp atomically.
+        with runtime_factory() as session:
+            changed = svc.change_role(
+                session,
+                actor=p_b,
+                target_user_id=target.id,
+                membership_id=created.id,
+                role=ProgramMembershipRole.FACULTY,
+            )
+            session.commit()
+            assert changed.granted_by_user_id == admin_b.id
+            assert changed.granted_at >= t0
+    finally:
+        _cleanup(
+            migrator_factory,
+            inst_ids=inst_ids,
+            prog_ids=prog_ids,
+            user_ids=user_ids,
+            reg_ids=[],
+            ver_ids=[],
+            doc_ids=[],
+            audit_ids=[],
+        )
+        runtime_engine.dispose()
+        migrator_engine.dispose()
+
+
+def test_upload_refresh_authorization_and_applicability_races_postgres(tmp_path: Path) -> None:
+    """Verify all 5 mid-upload stale-principal races fail closed before Tx A + applicability."""
+    settings = _build_settings(tmp_path)
+    _check_pg_ready(settings)
+
+    runtime_engine = create_db_engine(settings)
+    runtime_factory = create_session_factory(runtime_engine)
+    migrator_engine = create_engine(
+        settings.get_sqlalchemy_url(for_migration=True),
+        poolclass=pool.NullPool,
+        connect_args={"options": "-csearch_path=public"},
+    )
+    migrator_factory = create_session_factory(migrator_engine)
+
+    inst_ids: list[uuid.UUID] = []
+    prog_ids: list[uuid.UUID] = []
+    user_ids: list[uuid.UUID] = []
+    reg_ids: list[uuid.UUID] = []
+    ver_ids: list[uuid.UUID] = []
+
+    try:
+        with runtime_factory() as session:
+            inst = Institution(id=uuid.uuid4(), name=f"Race Inst {uuid.uuid4().hex[:8]}")
+            prog_a = StudyProgram(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                program_code=f"RA-{uuid.uuid4().hex[:6]}",
+                title="Race Program A",
+                degree_type="master",
+                default_language="en",
+            )
+            prog_b = StudyProgram(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                program_code=f"RB-{uuid.uuid4().hex[:6]}",
+                title="Race Program B",
+                degree_type="master",
+                default_language="en",
+            )
+            admin_user = User(
+                id=uuid.uuid4(),
+                issuer=DEV_JWT_ISSUER,
+                external_subject=f"radmin-{uuid.uuid4().hex[:8]}",
+                global_role=GlobalRole.PLATFORM_ADMIN.value,
+                is_active=True,
+            )
+            coord_user = User(
+                id=uuid.uuid4(),
+                issuer=DEV_JWT_ISSUER,
+                external_subject=f"rcoord-{uuid.uuid4().hex[:8]}",
+                global_role=None,
+                is_active=True,
+            )
+            reg_ps = Regulation(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                title="Race PS Reg",
+                applicability_scope=ApplicabilityScope.PROGRAM_SPECIFIC.value,
+            )
+            reg_iw = Regulation(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                title="Race IW Reg",
+                applicability_scope=ApplicabilityScope.INSTITUTION_WIDE.value,
+            )
+            reg_empty_ps = Regulation(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                title="Empty PS Reg",
+                applicability_scope=ApplicabilityScope.PROGRAM_SPECIFIC.value,
+            )
+            reg_one_shared = Regulation(
+                id=uuid.uuid4(),
+                institution_id=inst.id,
+                title="One Link Shared Reg",
+                applicability_scope=ApplicabilityScope.SHARED.value,
+            )
+            ver_ps = RegulationVersion(
+                id=uuid.uuid4(),
+                regulation_id=reg_ps.id,
+                version_label="v-ps",
+                valid_from=date(2026, 1, 1),
+                is_current=True,
+            )
+            ver_iw = RegulationVersion(
+                id=uuid.uuid4(),
+                regulation_id=reg_iw.id,
+                version_label="v-iw",
+                valid_from=date(2026, 1, 1),
+                is_current=True,
+            )
+            ver_empty_ps = RegulationVersion(
+                id=uuid.uuid4(),
+                regulation_id=reg_empty_ps.id,
+                version_label="v-eps",
+                valid_from=date(2026, 1, 1),
+                is_current=True,
+            )
+            ver_one_shared = RegulationVersion(
+                id=uuid.uuid4(),
+                regulation_id=reg_one_shared.id,
+                version_label="v-osh",
+                valid_from=date(2026, 1, 1),
+                is_current=True,
+            )
+            session.add_all(
+                [
+                    inst,
+                    prog_a,
+                    prog_b,
+                    admin_user,
+                    coord_user,
+                    reg_ps,
+                    reg_iw,
+                    reg_empty_ps,
+                    reg_one_shared,
+                    ver_ps,
+                    ver_iw,
+                    ver_empty_ps,
+                    ver_one_shared,
+                    ProgramRegulationApplicability(
+                        regulation_id=reg_ps.id,
+                        study_program_id=prog_a.id,
+                        institution_id=inst.id,
+                        regulation_applicability_scope=ApplicabilityScope.PROGRAM_SPECIFIC.value,
+                    ),
+                    ProgramRegulationApplicability(
+                        regulation_id=reg_one_shared.id,
+                        study_program_id=prog_a.id,
+                        institution_id=inst.id,
+                        regulation_applicability_scope=ApplicabilityScope.SHARED.value,
+                    ),
+                ]
+            )
+            session.commit()
+            inst_ids.append(inst.id)
+            prog_ids.extend([prog_a.id, prog_b.id])
+            user_ids.extend([admin_user.id, coord_user.id])
+            reg_ids.extend([reg_ps.id, reg_iw.id, reg_empty_ps.id, reg_one_shared.id])
+            ver_ids.extend([ver_ps.id, ver_iw.id, ver_empty_ps.id, ver_one_shared.id])
+
+        def _make_coord_principal(exp: datetime | None = None) -> HumanPrincipal:
+            return HumanPrincipal(
+                user_id=coord_user.id,
+                issuer=coord_user.issuer,
+                external_subject=coord_user.external_subject,
+                global_role=None,
+                is_active=True,
+                memberships=(
+                    ProgramMembershipGrant(
+                        study_program_id=prog_a.id,
+                        institution_id=inst.id,
+                        role=ProgramMembershipRole.PROGRAM_COORDINATOR,
+                        status=MembershipStatus.ACTIVE,
+                        granted_at=datetime.now(UTC) - timedelta(days=1),
+                        expires_at=None,
+                    ),
+                ),
+                token_expires_at=exp or (datetime.now(UTC) + timedelta(minutes=10)),
+            )
+
+        def _grant_coord() -> uuid.UUID:
+            mem_svc = MembershipAdministrationService()
+            with runtime_factory() as session:
+                existing = UserProgramMembershipRepository().get_membership(
+                    session,
+                    user_id=coord_user.id,
+                    study_program_id=prog_a.id,
+                )
+                if existing is not None:
+                    session.execute(
+                        text(
+                            "UPDATE studyreg.user_program_memberships "
+                            "SET status = 'active', role = 'program_coordinator' "
+                            "WHERE id = :mid"
+                        ),
+                        {"mid": existing.id},
+                    )
+                    session.commit()
+                    return existing.id
+                created = mem_svc.grant_membership(
+                    session,
+                    actor=_to_admin_principal(admin_user.id, admin_user.external_subject),
+                    target_user_id=coord_user.id,
+                    study_program_id=prog_a.id,
+                    role=ProgramMembershipRole.PROGRAM_COORDINATOR,
+                )
+                session.commit()
+                return created.id
+
+        mem_id = _grant_coord()
+        mem_svc = MembershipAdministrationService()
+
+        class _HookStorage(LocalDocumentStorage):
+            def __init__(self, hook: Any, **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                self._hook = hook
+                self._fired = False
+
+            def promote_staged_upload(self, *args: Any, **kwargs: Any) -> Any:
+                res = super().promote_staged_upload(*args, **kwargs)
+                if not self._fired:
+                    self._fired = True
+                    self._hook()
+                return res
+
+        def _run_race_scenario(
+            *,
+            actor: HumanPrincipal,
+            version_id: uuid.UUID,
+            hook: Any,
+            expected_exc: type[Exception],
+            payload: bytes,
+        ) -> None:
+            hooked_storage = _HookStorage(
+                hook,
+                data_dir=settings.DATA_DIR,
+                document_storage_dir=settings.DOCUMENT_STORAGE_DIR,
+                temp_storage_dir=settings.TEMP_STORAGE_DIR,
+            )
+            hooked_storage.ensure_storage_roots()
+            svc = UploadOrchestrationService(
+                storage=hooked_storage,
+                session_factory=runtime_factory,
+            )
+            with pytest.raises(expected_exc):
+                svc.upload_and_register(
+                    regulation_version_id=version_id,
+                    language="de",
+                    document_type="original",
+                    original_filename="race.pdf",
+                    chunks=[payload],
+                    actor=actor,
+                    request_id=f"race-{uuid.uuid4().hex[:8]}",
+                )
+
+        # Scenario 1: Coordinator membership revoked right before Transaction A.
+        def _revoke_coord() -> None:
+            with runtime_factory() as session:
+                mem_svc.revoke_membership(
+                    session,
+                    actor=_to_admin_principal(admin_user.id, admin_user.external_subject),
+                    target_user_id=coord_user.id,
+                    membership_id=mem_id,
+                )
+                session.commit()
+
+        _run_race_scenario(
+            actor=_make_coord_principal(),
+            version_id=ver_ps.id,
+            hook=_revoke_coord,
+            expected_exc=CoordinatorAuthorizationError,
+            payload=b"%PDF-1.4\n%race-1\n%%EOF\n",
+        )
+
+        # Scenario 2: Coordinator role changed to student before Transaction A.
+        _grant_coord()
+
+        def _demote_to_student() -> None:
+            with runtime_factory() as session:
+                mem_svc.change_role(
+                    session,
+                    actor=_to_admin_principal(admin_user.id, admin_user.external_subject),
+                    target_user_id=coord_user.id,
+                    membership_id=mem_id,
+                    role=ProgramMembershipRole.STUDENT,
+                )
+                session.commit()
+
+        _run_race_scenario(
+            actor=_make_coord_principal(),
+            version_id=ver_ps.id,
+            hook=_demote_to_student,
+            expected_exc=CoordinatorAuthorizationError,
+            payload=b"%PDF-1.4\n%race-2\n%%EOF\n",
+        )
+
+        # Scenario 3: User deactivated before Transaction A.
+        _grant_coord()
+
+        def _deactivate_user() -> None:
+            with runtime_factory() as session:
+                session.execute(
+                    text("UPDATE studyreg.users SET is_active = FALSE WHERE id = :uid"),
+                    {"uid": coord_user.id},
+                )
+                session.commit()
+
+        _run_race_scenario(
+            actor=_make_coord_principal(),
+            version_id=ver_ps.id,
+            hook=_deactivate_user,
+            expected_exc=InactiveUserError,
+            payload=b"%PDF-1.4\n%race-3\n%%EOF\n",
+        )
+
+        # Scenario 4: Platform Administrator global_role removed before Transaction A.
+        def _strip_platform_admin() -> None:
+            with runtime_factory() as session:
+                session.execute(
+                    text("UPDATE studyreg.users SET global_role = NULL WHERE id = :uid"),
+                    {"uid": admin_user.id},
+                )
+                session.commit()
+
+        _run_race_scenario(
+            actor=_to_admin_principal(admin_user.id, admin_user.external_subject),
+            version_id=ver_iw.id,
+            hook=_strip_platform_admin,
+            expected_exc=InstitutionWideForbiddenError,
+            payload=b"%PDF-1.4\n%race-4\n%%EOF\n",
+        )
+
+        # Scenario 5: Verified token expires before Transaction A.
+        with runtime_factory() as session:
+            session.execute(
+                text("UPDATE studyreg.users SET global_role = 'platform_admin' WHERE id = :uid"),
+                {"uid": admin_user.id},
+            )
+            session.execute(
+                text("UPDATE studyreg.users SET is_active = TRUE WHERE id = :uid"),
+                {"uid": coord_user.id},
+            )
+            session.commit()
+        _grant_coord()
+
+        short_exp_coord = _make_coord_principal(exp=datetime.now(UTC) + timedelta(milliseconds=150))
+        _run_race_scenario(
+            actor=short_exp_coord,
+            version_id=ver_ps.id,
+            hook=lambda: time.sleep(0.25),
+            expected_exc=AuthenticationError,
+            payload=b"%PDF-1.4\n%race-5\n%%EOF\n",
+        )
+
+        # Verify zero SourceDocuments and zero SUCCEEDED audits created, plus DENIED audits.
+        with runtime_factory() as session:
+            doc_count = session.execute(
+                text(
+                    "SELECT count(*) FROM studyreg.source_documents "
+                    "WHERE regulation_version_id = ANY(:vids)"
+                ),
+                {"vids": [ver_ps.id, ver_iw.id]},
+            ).scalar()
+            assert doc_count == 0
+            audits = SecurityAuditLogRepository().list_logs(
+                session,
+                action="document.uploaded",
+                institution_id=inst.id,
+                limit=50,
+            )
+            assert not any(a.outcome == AuditOutcome.SUCCEEDED.value for a in audits)
+            denied_audits = [a for a in audits if a.outcome == AuditOutcome.DENIED.value]
+            assert len(denied_audits) == 5
+            # Verify intents with newly promoted PDFs were marked cleanup_pending safely.
+            intents = (
+                session.execute(
+                    text(
+                        "SELECT status FROM studyreg.upload_intents "
+                        "WHERE regulation_version_id = ANY(:vids)"
+                    ),
+                    {"vids": [ver_ps.id, ver_iw.id]},
+                )
+                .scalars()
+                .all()
+            )
+            assert intents and all(
+                status_val == UploadIntentStatus.CLEANUP_PENDING.value for status_val in intents
+            )
+
+        # Scenario 6: Applicability integrity fails closed for both Admin & Coordinator on live PG.
+        plain_storage = LocalDocumentStorage(
+            data_dir=settings.DATA_DIR,
+            document_storage_dir=settings.DOCUMENT_STORAGE_DIR,
+            temp_storage_dir=settings.TEMP_STORAGE_DIR,
+        )
+        plain_storage.ensure_storage_roots()
+        plain_svc = UploadOrchestrationService(
+            storage=plain_storage, session_factory=runtime_factory
+        )
+        for bad_ver in (ver_empty_ps.id, ver_one_shared.id):
+            for caller in (
+                _make_coord_principal(),
+                _to_admin_principal(admin_user.id, admin_user.external_subject),
+            ):
+                with pytest.raises(RegistrationIntegrityError):
+                    plain_svc.upload_and_register(
+                        regulation_version_id=bad_ver,
+                        language="de",
+                        document_type="original",
+                        original_filename="invalid_app.pdf",
+                        chunks=[b"%PDF-1.4\n%%EOF\n"],
+                        actor=caller,
+                    )
+    finally:
+        with migrator_factory() as session:
+            session.execute(
+                text(
+                    "DELETE FROM studyreg.upload_intents WHERE regulation_version_id = ANY(:vids)"
+                ),
+                {"vids": ver_ids},
+            )
+            session.commit()
+        _cleanup(
+            migrator_factory,
+            inst_ids=inst_ids,
+            prog_ids=prog_ids,
+            user_ids=user_ids,
+            reg_ids=reg_ids,
+            ver_ids=ver_ids,
+            doc_ids=[],
+            audit_ids=[],
+        )
+        runtime_engine.dispose()
+        migrator_engine.dispose()
+
+
+def test_audit_privilege_migration_downgrade_and_reupgrade_preserves_data(
+    tmp_path: Path,
+) -> None:
+    """Verify Alembic 1055a820011e downgrade restores default privileges and re-upgrade locks."""
+    settings = _build_settings(tmp_path)
+    _check_pg_ready(settings)
+
+    runtime_engine = create_db_engine(settings)
+    runtime_factory = create_session_factory(runtime_engine)
+    migrator_engine = create_engine(
+        settings.get_sqlalchemy_url(for_migration=True),
+        poolclass=pool.NullPool,
+        connect_args={"options": "-csearch_path=public"},
+    )
+    migrator_factory = create_session_factory(migrator_engine)
+
+    project_root = Path(__file__).resolve().parents[2]
+    alembic_cfg = AlembicConfig(str(project_root / "alembic.ini"))
+    audit_ids: list[uuid.UUID] = []
+
+    try:
+        with runtime_factory() as session:
+            seeded = SecurityAuditService().record_event(
+                session,
+                actor=AuditActorContext.for_reconciler("reconciler-mig-roundtrip"),
+                action="reconciler.check",
+                resource_type="audit_table",
+                outcome=AuditOutcome.SUCCEEDED,
+            )
+            session.commit()
+            audit_ids.append(seeded.id)
+
+        # Downgrade 1055a820011e -> 8a7fd822fa89: prior privileges restored, audit row intact.
+        alembic_command.downgrade(alembic_cfg, "8a7fd822fa89")
+        with runtime_factory() as session:
+            assert (
+                session.execute(
+                    text(
+                        "SELECT has_table_privilege('studyreg_app', "
+                        "'studyreg.security_audit_logs', 'DELETE')"
+                    )
+                ).scalar()
+                is True
+            )
+            row_count = session.execute(
+                text("SELECT count(*) FROM studyreg.security_audit_logs WHERE id = :aid"),
+                {"aid": seeded.id},
+            ).scalar()
+            assert row_count == 1
+
+        # Re-upgrade 8a7fd822fa89 -> 1055a820011e: UPDATE/DELETE/TRUNCATE revoked again.
+        alembic_command.upgrade(alembic_cfg, "head")
+        with runtime_factory() as session:
+            for priv, expected in (
+                ("SELECT", True),
+                ("INSERT", True),
+                ("UPDATE", False),
+                ("DELETE", False),
+                ("TRUNCATE", False),
+            ):
+                allowed = session.execute(
+                    text(
+                        "SELECT has_table_privilege('studyreg_app', "
+                        "'studyreg.security_audit_logs', :priv)"
+                    ),
+                    {"priv": priv},
+                ).scalar()
+                assert allowed is expected
+    finally:
+        alembic_command.upgrade(alembic_cfg, "head")
+        _cleanup(
+            migrator_factory,
+            inst_ids=[],
+            prog_ids=[],
+            user_ids=[],
+            reg_ids=[],
+            ver_ids=[],
+            doc_ids=[],
+            audit_ids=audit_ids,
         )
         runtime_engine.dispose()
         migrator_engine.dispose()

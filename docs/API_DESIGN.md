@@ -76,7 +76,7 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 ### 3.5 `GET/POST /api/v1/admin/users/{user_id}/memberships`, `PATCH /api/v1/admin/users/{user_id}/memberships/{membership_id}` & `GET /api/v1/admin/audit-logs`
 - **Auth:** `Platform Administrator` only (`require_platform_admin`).
 - **Membership Mutations:** Creates (`201 Created`, `409` on duplicate `(user_id, study_program_id)`) or updates (`PATCH`: role, status transitions `active` / `suspended` / `revoked`, `expires_at`) `UserProgramMembership` (`student | faculty | program_coordinator`; `platform_admin` rejected), persisting corresponding `membership.*` audit events atomically inside the same transaction.
-- **Audit Query (`GET /api/v1/admin/audit-logs`):** Paginated, newest-first sanitized query over `security_audit_logs` supporting `action`, `outcome`, `actor_type`, `actor_user_id`, `resource_type`, `resource_id`, `institution_id`, `study_program_id`, `limit`, and `offset`.
+- **Audit Query (`GET /api/v1/admin/audit-logs`):** Paginated, newest-first sanitized query over `security_audit_logs` supporting `action`, `outcome`, `actor_type`, `actor_user_id`, `resource_type`, `resource_id`, `institution_id`, `study_program_id`, `limit` (`1..100`, default `50`), and `offset`.
 
 ---
 
