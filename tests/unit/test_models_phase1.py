@@ -336,8 +336,9 @@ def test_feedback_scrubs_pii_and_enforces_bounds() -> None:
 
 def test_query_log_regulation_version_consistency_rules() -> None:
     """QueryLog allows (None, None)/(reg, None)/matching pair and rejects mismatches."""
-    reg1 = Regulation(id=uuid.uuid4(), title="Reg 1", institution="Uni")
-    reg2 = Regulation(id=uuid.uuid4(), title="Reg 2", institution="Uni")
+    institution_id = uuid.uuid4()
+    reg1 = Regulation(id=uuid.uuid4(), institution_id=institution_id, title="Reg 1")
+    reg2 = Regulation(id=uuid.uuid4(), institution_id=institution_id, title="Reg 2")
     ver1 = RegulationVersion(
         id=uuid.uuid4(),
         regulation_id=reg1.id,

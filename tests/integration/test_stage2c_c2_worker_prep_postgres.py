@@ -17,6 +17,7 @@ from studyreg.models import (
     IngestionJob,
     IngestionJobStatus,
     IngestionJobType,
+    Institution,
     ProcessingStatus,
     Regulation,
     RegulationVersion,
@@ -80,10 +81,26 @@ def _cleanup_records(
                 {"ver_ids": ver_ids},
             )
         if reg_ids:
+            inst_ids = list(
+                session.execute(
+                    text(
+                        "SELECT DISTINCT institution_id FROM studyreg.regulations "
+                        "WHERE id = ANY(:reg_ids)"
+                    ),
+                    {"reg_ids": reg_ids},
+                )
+                .scalars()
+                .all()
+            )
             session.execute(
                 text("DELETE FROM studyreg.regulations WHERE id = ANY(:reg_ids)"),
                 {"reg_ids": reg_ids},
             )
+            if inst_ids:
+                session.execute(
+                    text("DELETE FROM studyreg.institutions WHERE id = ANY(:inst_ids)"),
+                    {"inst_ids": inst_ids},
+                )
         session.commit()
 
 
@@ -95,10 +112,14 @@ def _seed_doc(
     doc_ids: list[uuid.UUID],
 ) -> SourceDocument:
     with session_factory() as session:
+        inst = Institution(
+            id=uuid.uuid4(),
+            name=f"TU Example {uuid.uuid4().hex[:8]}",
+        )
         reg = Regulation(
             id=uuid.uuid4(),
+            institution_id=inst.id,
             title=f"Stage2C-C2 {uuid.uuid4().hex[:8]}",
-            institution="TU Example",
         )
         ver = RegulationVersion(
             id=uuid.uuid4(),
@@ -118,7 +139,7 @@ def _seed_doc(
             sha256_checksum=uuid.uuid4().hex + uuid.uuid4().hex,
             processing_status=ProcessingStatus.PENDING,
         )
-        session.add_all([reg, ver, doc])
+        session.add_all([inst, reg, ver, doc])
         session.commit()
         reg_ids.append(reg.id)
         ver_ids.append(ver.id)

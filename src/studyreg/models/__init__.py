@@ -18,38 +18,54 @@ from studyreg.models.chunk_embedding import (
 from studyreg.models.document_page import DocumentPage
 from studyreg.models.enums import (
     SUPPORTED_LANGUAGES,
+    ApplicabilityScope,
+    AuditActorType,
+    AuditOutcome,
     ChunkElementType,
     DocumentLanguage,
     DocumentType,
     ExtractionMethod,
     FeedbackCategory,
     FeedbackRating,
+    GlobalRole,
     IngestionEventStatus,
     IngestionEventType,
     IngestionJobStatus,
     IngestionJobType,
+    MembershipStatus,
     ProcessingStatus,
+    ProgramMembershipRole,
     QueryLanguage,
+    RegulationVisibility,
     RetrievalMode,
     UploadIntentStatus,
 )
 from studyreg.models.feedback import Feedback
 from studyreg.models.ingestion_event import IngestionEvent
 from studyreg.models.ingestion_job import IngestionJob
+from studyreg.models.institution import Institution
 from studyreg.models.paragraph import Paragraph
+from studyreg.models.program_regulation_applicability import ProgramRegulationApplicability
 from studyreg.models.query_log import QueryLog
 from studyreg.models.regulation import Regulation
 from studyreg.models.regulation_version import RegulationVersion
 from studyreg.models.section import Section
+from studyreg.models.security_audit_log import SecurityAuditLog
 from studyreg.models.source_document import SourceDocument
+from studyreg.models.study_program import StudyProgram
 from studyreg.models.table import Table
 from studyreg.models.upload_intent import (
     LEASED_UPLOAD_INTENT_STATUSES,
     UNLEASED_UPLOAD_INTENT_STATUSES,
     UploadIntent,
 )
+from studyreg.models.user import User
+from studyreg.models.user_program_membership import UserProgramMembership
 
 __all__ = [
+    "ApplicabilityScope",
+    "AuditActorType",
+    "AuditOutcome",
     "Base",
     "Chunk",
     "ChunkElement",
@@ -64,6 +80,7 @@ __all__ = [
     "Feedback",
     "FeedbackCategory",
     "FeedbackRating",
+    "GlobalRole",
     "HNSW_BENCHMARK_CANDIDATE",
     "IngestionEvent",
     "IngestionEventStatus",
@@ -71,19 +88,28 @@ __all__ = [
     "IngestionJob",
     "IngestionJobStatus",
     "IngestionJobType",
+    "Institution",
     "LEASED_UPLOAD_INTENT_STATUSES",
+    "MembershipStatus",
     "Paragraph",
     "ProcessingStatus",
+    "ProgramMembershipRole",
+    "ProgramRegulationApplicability",
     "QueryLanguage",
     "QueryLog",
     "Regulation",
     "RegulationVersion",
+    "RegulationVisibility",
     "RetrievalMode",
     "SUPPORTED_LANGUAGES",
     "Section",
+    "SecurityAuditLog",
     "SourceDocument",
+    "StudyProgram",
     "Table",
     "UNLEASED_UPLOAD_INTENT_STATUSES",
     "UploadIntent",
     "UploadIntentStatus",
+    "User",
+    "UserProgramMembership",
 ]

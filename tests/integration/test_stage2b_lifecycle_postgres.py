@@ -22,6 +22,7 @@ from studyreg.models import (
     IngestionEventType,
     IngestionJob,
     IngestionJobStatus,
+    Institution,
     ProcessingStatus,
     Regulation,
     RegulationVersion,
@@ -57,10 +58,14 @@ def _seed_regulation_and_version(
     *,
     is_current: bool = True,
 ) -> tuple[Regulation, RegulationVersion]:
+    inst = Institution(
+        id=uuid.uuid4(),
+        name=f"TU Example {uuid.uuid4().hex[:8]}",
+    )
     reg = Regulation(
         id=uuid.uuid4(),
+        institution_id=inst.id,
         title=f"Stage2B Test Reg {uuid.uuid4().hex[:8]}",
-        institution="TU Example",
     )
     ver = RegulationVersion(
         id=uuid.uuid4(),
@@ -69,7 +74,7 @@ def _seed_regulation_and_version(
         valid_from=date(2026, 1, 1),
         is_current=is_current,
     )
-    session.add_all([reg, ver])
+    session.add_all([inst, reg, ver])
     session.flush()
     return reg, ver
 
@@ -122,10 +127,26 @@ def _cleanup_seeded_ids(
                 {"ver_ids": ver_ids},
             )
         if reg_ids:
+            inst_ids = list(
+                session.execute(
+                    text(
+                        "SELECT DISTINCT institution_id FROM studyreg.regulations "
+                        "WHERE id = ANY(:reg_ids)"
+                    ),
+                    {"reg_ids": reg_ids},
+                )
+                .scalars()
+                .all()
+            )
             session.execute(
                 text("DELETE FROM studyreg.regulations WHERE id = ANY(:reg_ids)"),
                 {"reg_ids": reg_ids},
             )
+            if inst_ids:
+                session.execute(
+                    text("DELETE FROM studyreg.institutions WHERE id = ANY(:inst_ids)"),
+                    {"inst_ids": inst_ids},
+                )
         session.commit()
 
 

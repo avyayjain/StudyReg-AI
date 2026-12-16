@@ -104,14 +104,19 @@ def _schema_snapshot(conn: Connection) -> dict[str, Any]:
 
 
 def _seed_reg_version(conn: Connection) -> tuple[uuid.UUID, uuid.UUID]:
+    inst_id = uuid.uuid4()
     reg_id = uuid.uuid4()
     ver_id = uuid.uuid4()
     conn.execute(
+        text("INSERT INTO studyreg.institutions (id, name) VALUES (:id, :name)"),
+        {"id": inst_id, "name": f"Test Uni {inst_id.hex[:8]}"},
+    )
+    conn.execute(
         text(
-            "INSERT INTO studyreg.regulations (id, title, institution) "
-            "VALUES (:id, 'Isolated Test Reg', 'Test Uni')"
+            "INSERT INTO studyreg.regulations (id, institution_id, title) "
+            "VALUES (:id, :inst_id, 'Isolated Test Reg')"
         ),
-        {"id": reg_id},
+        {"id": reg_id, "inst_id": inst_id},
     )
     conn.execute(
         text(

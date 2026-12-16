@@ -29,6 +29,7 @@ from studyreg.models import (
     IngestionJob,
     IngestionJobStatus,
     IngestionJobType,
+    Institution,
     Paragraph,
     ProcessingStatus,
     Regulation,
@@ -190,10 +191,26 @@ def _cleanup_records(
                 {"ver_ids": ver_ids},
             )
         if reg_ids:
+            inst_ids = list(
+                session.execute(
+                    text(
+                        "SELECT DISTINCT institution_id FROM studyreg.regulations "
+                        "WHERE id = ANY(:reg_ids)"
+                    ),
+                    {"reg_ids": reg_ids},
+                )
+                .scalars()
+                .all()
+            )
             session.execute(
                 text("DELETE FROM studyreg.regulations WHERE id = ANY(:reg_ids)"),
                 {"reg_ids": reg_ids},
             )
+            if inst_ids:
+                session.execute(
+                    text("DELETE FROM studyreg.institutions WHERE id = ANY(:inst_ids)"),
+                    {"inst_ids": inst_ids},
+                )
         session.commit()
 
 
@@ -238,7 +255,12 @@ def _seed_doc_and_job(
 
     job_id: uuid.UUID | None = uuid.uuid4() if create_job else None
     with session_factory() as session:
-        reg = Regulation(id=reg_id, title=f"C3 Reg {reg_id.hex[:8]}", institution="Test Uni")
+        inst = Institution(id=uuid.uuid4(), name=f"Test Uni {reg_id.hex[:8]}")
+        reg = Regulation(
+            id=reg_id,
+            institution_id=inst.id,
+            title=f"C3 Reg {reg_id.hex[:8]}",
+        )
         ver = RegulationVersion(
             id=ver_id,
             regulation_id=reg_id,
@@ -256,7 +278,7 @@ def _seed_doc_and_job(
             sha256_checksum=sha256,
             processing_status=ProcessingStatus.PENDING.value,
         )
-        session.add_all([reg, ver, doc])
+        session.add_all([inst, reg, ver, doc])
         session.flush()
         if job_id is not None:
             session.add(

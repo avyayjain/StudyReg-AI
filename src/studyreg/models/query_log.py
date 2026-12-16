@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from studyreg.models.feedback import Feedback
     from studyreg.models.regulation import Regulation
     from studyreg.models.regulation_version import RegulationVersion
+    from studyreg.models.study_program import StudyProgram
 
 MAX_QUERY_LOG_TEXT_LENGTH = 2000
 
@@ -91,8 +92,14 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
             "created_at",
         ),
         Index("ix_query_logs_abstained_created", "abstained", "created_at"),
+        Index("ix_query_logs_study_program_created", "study_program_id", "created_at"),
     )
 
+    study_program_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("studyreg.study_programs.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     regulation_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("studyreg.regulations.id", ondelete="RESTRICT"),
@@ -142,6 +149,10 @@ class QueryLog(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     generation_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
 
+    study_program: Mapped[StudyProgram | None] = relationship(
+        "StudyProgram",
+        foreign_keys="[QueryLog.study_program_id]",
+    )
     regulation: Mapped[Regulation | None] = relationship(
         "Regulation",
         foreign_keys="[QueryLog.regulation_id]",

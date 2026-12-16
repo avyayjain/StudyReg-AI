@@ -28,6 +28,7 @@ from studyreg.models import (
     IngestionEventStatus,
     IngestionEventType,
     IngestionJob,
+    Institution,
     Paragraph,
     ProcessingStatus,
     QueryLanguage,
@@ -56,7 +57,7 @@ def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
     try:
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM studyreg.alembic_version")).scalar()
-            assert rev == "f942459f5664"
+            assert rev == "8a7fd822fa89"
 
             tables = {
                 row[0]
@@ -65,7 +66,10 @@ def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
                 ).fetchall()
             }
             expected_app_tables = {
+                "institutions",
+                "study_programs",
                 "regulations",
+                "program_regulation_applicability",
                 "regulation_versions",
                 "source_documents",
                 "document_pages",
@@ -78,6 +82,9 @@ def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
                 "ingestion_jobs",
                 "ingestion_events",
                 "upload_intents",
+                "users",
+                "user_program_memberships",
+                "security_audit_logs",
                 "query_logs",
                 "feedback",
             }
@@ -117,10 +124,14 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
     try:
         with Session(engine) as session:
             now = datetime.now(UTC)
+            inst = Institution(
+                id=uuid.uuid4(),
+                name=f"TU Example {uuid.uuid4().hex[:8]}",
+            )
             reg = Regulation(
                 id=uuid.uuid4(),
+                institution_id=inst.id,
                 title="Test Informatik BPO",
-                institution="TU Example",
                 regulation_code="CS-BPO-2026",
             )
             ver = RegulationVersion(
@@ -130,7 +141,7 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
                 valid_from=date(2026, 4, 1),
                 is_current=True,
             )
-            session.add_all([reg, ver])
+            session.add_all([inst, reg, ver])
             session.flush()
 
             # Step 5: UploadIntent commits BEFORE SourceDocument exists.
@@ -243,8 +254,8 @@ def test_phase1_constraints_upload_intent_degraded_leases_and_feedback_restrict(
             # QueryLog regulation/version consistency (valid & invalid DB combinations).
             reg2 = Regulation(
                 id=uuid.uuid4(),
+                institution_id=inst.id,
                 title="Other Regulation",
-                institution="TU Example",
             )
             ver2 = RegulationVersion(
                 id=uuid.uuid4(),
@@ -338,10 +349,14 @@ def test_bilingual_fts_gin_and_vector_cosine_queries_on_live_postgres() -> None:
     engine = create_db_engine()
     try:
         with Session(engine) as session:
+            inst = Institution(
+                id=uuid.uuid4(),
+                name=f"Example University {uuid.uuid4().hex[:8]}",
+            )
             reg = Regulation(
                 id=uuid.uuid4(),
+                institution_id=inst.id,
                 title="BPO Informatik",
-                institution="Example University",
             )
             ver = RegulationVersion(
                 id=uuid.uuid4(),
@@ -350,6 +365,8 @@ def test_bilingual_fts_gin_and_vector_cosine_queries_on_live_postgres() -> None:
                 valid_from=date(2024, 10, 1),
                 is_current=True,
             )
+            session.add(inst)
+            session.flush()
             doc = SourceDocument(
                 id=uuid.uuid4(),
                 regulation_version_id=ver.id,

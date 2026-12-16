@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from studyreg.domain.applicability import ApplicabilityScope, RegulationVisibility
+
 
 class DocumentLanguage(StrEnum):
     """Initial supported regulation languages (extensible without DB enum locks)."""
@@ -135,3 +137,68 @@ class FeedbackCategory(StrEnum):
     MISSING_INFO = "missing_info"
     OCR_OR_TABLE_ERROR = "ocr_or_table_error"
     OTHER = "other"
+
+
+class GlobalRole(StrEnum):
+    """Platform-wide role separated strictly from program memberships."""
+
+    PLATFORM_ADMIN = "platform_admin"
+
+
+class ProgramMembershipRole(StrEnum):
+    """Role assigned to a user for a specific study program."""
+
+    STUDENT = "student"
+    FACULTY = "faculty"
+    PROGRAM_COORDINATOR = "program_coordinator"
+
+
+class MembershipStatus(StrEnum):
+    """Lifecycle status of a user's current program membership record."""
+
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    REVOKED = "revoked"
+
+
+class AuditActorType(StrEnum):
+    """Actor category recorded on immutable security audit events."""
+
+    HUMAN_USER = "human_user"
+    WORKER_SERVICE = "worker_service"
+    RECONCILER_JOB = "reconciler_job"
+    BREAK_GLASS_TOKEN = "break_glass_token"
+
+
+class AuditOutcome(StrEnum):
+    """Authorization or operation outcome recorded on security audit events."""
+
+    SUCCEEDED = "succeeded"
+    DENIED = "denied"
+    FAILED = "failed"
+
+
+__all__ = [
+    "ApplicabilityScope",
+    "AuditActorType",
+    "AuditOutcome",
+    "ChunkElementType",
+    "DocumentLanguage",
+    "DocumentType",
+    "ExtractionMethod",
+    "FeedbackCategory",
+    "FeedbackRating",
+    "GlobalRole",
+    "IngestionEventStatus",
+    "IngestionEventType",
+    "IngestionJobStatus",
+    "IngestionJobType",
+    "MembershipStatus",
+    "ProcessingStatus",
+    "ProgramMembershipRole",
+    "QueryLanguage",
+    "RegulationVisibility",
+    "RetrievalMode",
+    "SUPPORTED_LANGUAGES",
+    "UploadIntentStatus",
+]

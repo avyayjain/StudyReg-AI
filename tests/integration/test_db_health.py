@@ -15,7 +15,7 @@ from studyreg.db import (
     create_session_factory,
     db_session,
 )
-from studyreg.models import Regulation
+from studyreg.models import Institution, Regulation
 
 pytestmark = pytest.mark.integration
 
@@ -46,12 +46,16 @@ def test_live_session_rollback_on_exception_leaves_zero_persisted_rows() -> None
     try:
         with pytest.raises(RuntimeError, match="forced_rollback"):
             with db_session(factory) as session:
+                inst = Institution(
+                    id=uuid.uuid4(),
+                    name=f"Test University {marker_id.hex[:8]}",
+                )
                 reg = Regulation(
                     id=marker_id,
+                    institution_id=inst.id,
                     title="Transient Integration Test Regulation",
-                    institution="Test University",
                 )
-                session.add(reg)
+                session.add_all([inst, reg])
                 session.flush()
                 raise RuntimeError("forced_rollback")
 

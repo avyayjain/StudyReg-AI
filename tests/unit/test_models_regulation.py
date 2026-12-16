@@ -80,10 +80,11 @@ def test_regulation_version_partial_unique_index_and_constraints() -> None:
 
 def test_regulation_and_version_validation_and_relationships() -> None:
     """Regulation and RegulationVersion enforce non-empty text and valid_to > valid_from."""
+    institution_id = uuid.uuid4()
     reg = Regulation(
         id=uuid.uuid4(),
+        institution_id=institution_id,
         title="Bachelor Prüfungsordnung Informatik",
-        institution="Technische Universität Beispiel",
         regulation_code="FPO-INF-B",
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
@@ -103,7 +104,7 @@ def test_regulation_and_version_validation_and_relationships() -> None:
     assert reg.created_at.tzinfo is UTC
 
     with pytest.raises(ValueError, match="title"):
-        Regulation(title="   ", institution="Uni")
+        Regulation(institution_id=institution_id, title="   ")
 
     with pytest.raises(ValueError, match="valid_to"):
         RegulationVersion(

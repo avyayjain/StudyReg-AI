@@ -40,7 +40,10 @@ def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
     configure_mappers()
 
     expected = {
+        f"{DEFAULT_APPLICATION_SCHEMA}.institutions",
+        f"{DEFAULT_APPLICATION_SCHEMA}.study_programs",
         f"{DEFAULT_APPLICATION_SCHEMA}.regulations",
+        f"{DEFAULT_APPLICATION_SCHEMA}.program_regulation_applicability",
         f"{DEFAULT_APPLICATION_SCHEMA}.regulation_versions",
         f"{DEFAULT_APPLICATION_SCHEMA}.source_documents",
         f"{DEFAULT_APPLICATION_SCHEMA}.document_pages",
@@ -53,6 +56,9 @@ def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
         f"{DEFAULT_APPLICATION_SCHEMA}.ingestion_jobs",
         f"{DEFAULT_APPLICATION_SCHEMA}.ingestion_events",
         f"{DEFAULT_APPLICATION_SCHEMA}.upload_intents",
+        f"{DEFAULT_APPLICATION_SCHEMA}.users",
+        f"{DEFAULT_APPLICATION_SCHEMA}.user_program_memberships",
+        f"{DEFAULT_APPLICATION_SCHEMA}.security_audit_logs",
         f"{DEFAULT_APPLICATION_SCHEMA}.query_logs",
         f"{DEFAULT_APPLICATION_SCHEMA}.feedback",
     }
@@ -61,7 +67,10 @@ def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
     for table in Base.metadata.tables.values():
         assert table.schema == DEFAULT_APPLICATION_SCHEMA
         for fk in table.foreign_keys:
-            assert fk.ondelete == "RESTRICT"
+            if table.name == "user_program_memberships" and fk.parent.name == "granted_by_user_id":
+                assert fk.ondelete == "SET NULL"
+            else:
+                assert fk.ondelete == "RESTRICT"
         for constraint in table.constraints:
             if isinstance(constraint, CheckConstraint) and constraint.name:
                 assert not constraint.name.startswith(f"ck_{table.name}_ck_")
@@ -395,7 +404,7 @@ def test_all_fifteen_models_compile_postgresql_ddl_cleanly() -> None:
     """In-memory PostgreSQL DDL compilation succeeds for all 15 tables and indexes."""
     dialect = postgresql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 15
+    assert len(tables) == 21
 
     for table in tables:
         ddl = str(CreateTable(table).compile(dialect=dialect))
