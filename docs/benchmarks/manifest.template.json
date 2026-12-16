@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "notes": "Copy to your local STUDYREG_BENCHMARK_DATA_DIR/manifest.json (untracked). Replace sample checksums, page counts, and relative paths with your local files.",
+  "documents": [
+    {
+      "doc_id": "DOC-DE-01",
+      "category": "digital_text",
+      "language": "de",
+      "page_count": 42,
+      "file_size_bytes": 1024000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "local_relpath": "pdfs/doc_de_01.pdf",
+      "is_runtime_gate_80p": false
+    },
+    {
+      "doc_id": "DOC-DE-02",
+      "category": "scanned",
+      "language": "de",
+      "page_count": 18,
+      "file_size_bytes": 4096000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "local_relpath": "pdfs/doc_de_02.pdf",
+      "is_runtime_gate_80p": false
+    },
+    {
+      "doc_id": "DOC-EN-03",
+      "category": "mixed",
+      "language": "en",
+      "page_count": 84,
+      "file_size_bytes": 6291456,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "local_relpath": "pdfs/doc_en_03.pdf",
+      "is_runtime_gate_80p": true
+    },
+    {
+      "doc_id": "DOC-BI-04",
+      "category": "table_heavy",
+      "language": "bilingual",
+      "page_count": 24,
+      "file_size_bytes": 2048000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "local_relpath": "pdfs/doc_bi_04.pdf",
+      "is_runtime_gate_80p": false
+    },
+    {
+      "doc_id": "DOC-DE-05",
+      "category": "complex_layout",
+      "language": "de",
+      "page_count": 16,
+      "file_size_bytes": 1536000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+      "local_relpath": "pdfs/doc_de_05.pdf",
+      "is_runtime_gate_80p": false
+    }
+  ]
+}

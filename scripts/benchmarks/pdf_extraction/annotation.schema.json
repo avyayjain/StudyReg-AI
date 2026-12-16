@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudyReg AI PDF Benchmark Gold Annotations",
+  "type": "object",
+  "required": ["schema_version", "pages", "tables"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["doc_id", "page_number", "layout_type", "language"],
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": { "type": "string", "pattern": "^DOC-[A-Z]{2}-[0-9]{2,4}$" },
+          "page_number": { "type": "integer", "minimum": 1 },
+          "layout_type": { "type": "string", "enum": ["single_column", "multi_column"] },
+          "language": { "type": "string", "enum": ["de", "en", "bilingual"] },
+          "is_scanned": { "type": "boolean" },
+          "is_native_text": { "type": "boolean" },
+          "expected_text": { "type": "string" },
+          "expected_blocks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["block_id", "text"],
+              "additionalProperties": false,
+              "properties": {
+                "block_id": { "type": "string" },
+                "block_type": { "type": "string" },
+                "text": { "type": "string" }
+              }
+            }
+          },
+          "legal_tokens": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "expected_figures": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "expected_count": { "type": "integer", "minimum": 0 },
+              "captions": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["doc_id", "page_number", "table_id", "num_rows", "num_cols", "cells"],
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": { "type": "string", "pattern": "^DOC-[A-Z]{2}-[0-9]{2,4}$" },
+          "page_number": { "type": "integer", "minimum": 1 },
+          "table_id": { "type": "string" },
+          "num_rows": { "type": "integer", "minimum": 1 },
+          "num_cols": { "type": "integer", "minimum": 1 },
+          "has_merged_cells": { "type": "boolean" },
+          "has_multiline_headers": { "type": "boolean" },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["row", "col", "text"],
+              "additionalProperties": false,
+              "properties": {
+                "row": { "type": "integer", "minimum": 0 },
+                "col": { "type": "integer", "minimum": 0 },
+                "row_span": { "type": "integer", "minimum": 1 },
+                "col_span": { "type": "integer", "minimum": 1 },
+                "is_header": { "type": "boolean" },
+                "text": { "type": "string" }
+              }
+            }
+          },
+          "header_associations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["row", "col", "header_text", "value_text"],
+              "additionalProperties": false,
+              "properties": {
+                "row": { "type": "integer", "minimum": 0 },
+                "col": { "type": "integer", "minimum": 0 },
+                "header_text": { "type": "string" },
+                "value_text": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

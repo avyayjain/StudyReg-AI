@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudyReg AI Local PDF Benchmark Dataset Manifest",
+  "type": "object",
+  "required": ["schema_version", "documents"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "notes": { "type": "string" },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "doc_id",
+          "category",
+          "language",
+          "page_count",
+          "file_size_bytes",
+          "sha256",
+          "local_relpath"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": { "type": "string", "pattern": "^DOC-[A-Z]{2}-[0-9]{2,4}$" },
+          "category": {
+            "type": "string",
+            "enum": ["digital_text", "scanned", "mixed", "table_heavy", "complex_layout"]
+          },
+          "language": { "type": "string", "enum": ["de", "en", "bilingual"] },
+          "page_count": { "type": "integer", "minimum": 1 },
+          "file_size_bytes": { "type": "integer", "minimum": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "local_relpath": { "type": "string", "minLength": 1 },
+          "is_runtime_gate_80p": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

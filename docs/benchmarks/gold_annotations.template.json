@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "pages": [
+    {
+      "doc_id": "DOC-DE-01",
+      "page_number": 1,
+      "layout_type": "single_column",
+      "language": "de",
+      "is_scanned": false,
+      "is_native_text": true,
+      "expected_text": "Replace with manually transcribed page text from visual inspection of the PDF.",
+      "expected_blocks": [
+        {
+          "block_id": "p1-b0",
+          "block_type": "heading",
+          "text": "Replace with heading block 1"
+        },
+        {
+          "block_id": "p1-b1",
+          "block_type": "paragraph",
+          "text": "Replace with paragraph block 2 preserving §, Abs., Nr., umlauts, and decimal commas."
+        }
+      ],
+      "legal_tokens": ["§ 14", "Abs. 2", "Nr. 1", "2,5"],
+      "expected_figures": {
+        "expected_count": 0,
+        "captions": []
+      }
+    }
+  ],
+  "tables": [
+    {
+      "doc_id": "DOC-BI-04",
+      "page_number": 1,
+      "table_id": "tbl-01",
+      "num_rows": 2,
+      "num_cols": 3,
+      "has_merged_cells": false,
+      "has_multiline_headers": true,
+      "cells": [
+        { "row": 0, "col": 0, "row_span": 1, "col_span": 1, "is_header": true, "text": "Module\nCode" },
+        { "row": 0, "col": 1, "row_span": 1, "col_span": 1, "is_header": true, "text": "Title" },
+        { "row": 0, "col": 2, "row_span": 1, "col_span": 1, "is_header": true, "text": "ECTS" },
+        { "row": 1, "col": 0, "row_span": 1, "col_span": 1, "is_header": false, "text": "M01" },
+        { "row": 1, "col": 1, "row_span": 1, "col_span": 1, "is_header": false, "text": "Sample Module" },
+        { "row": 1, "col": 2, "row_span": 1, "col_span": 1, "is_header": false, "text": "5,0" }
+      ],
+      "header_associations": [
+        { "row": 1, "col": 2, "header_text": "ECTS", "value_text": "5,0" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,974 @@
+{
+  "schema_version": "1.0",
+  "python_executable": "C:\\Users\\avyay\\Documents\\code folder\\StudyReg AI\\.venv\\Scripts\\python.exe",
+  "host_environment": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "machine": "AMD64",
+    "python_version": "3.11.17",
+    "python_bits": 64,
+    "cpu_logical_cores": 8,
+    "disk": {
+      "target_path": "C:\\Users\\avyay\\Documents\\code folder\\StudyReg AI",
+      "total_bytes": 490388582400,
+      "used_bytes": 403397496832,
+      "free_bytes": 86991085568,
+      "total_gb": 456.71,
+      "used_gb": 375.693,
+      "free_gb": 81.017
+    },
+    "memory": {
+      "total_phys_bytes": 16889192448,
+      "avail_phys_bytes": 3362324480,
+      "total_phys_gb": 15.729,
+      "avail_phys_gb": 3.131
+    },
+    "gpu": {
+      "present": true,
+      "name": "NVIDIA GeForce MX330",
+      "total_vram_mb": 2048,
+      "used_vram_mb": 0,
+      "tool": "nvidia-smi"
+    },
+    "tesseract": {
+      "found": true,
+      "executable": "C:\\Program Files\\Tesseract-OCR\\tesseract.EXE",
+      "version": "tesseract v5.4.0.20240606",
+      "tessdata_dir": "C:\\Program Files\\Tesseract-OCR/tessdata/",
+      "languages": [
+        "eng",
+        "osd"
+      ],
+      "has_deu": false,
+      "has_eng": true
+    },
+    "repo_and_venv_bytes": 149998382
+  },
+  "storage_preflight": {
+    "passed": true,
+    "status": "PREFLIGHT_PASSED",
+    "reason": "Projected footprint is within the 10 GB budget with >= 2 GB free disk headroom.",
+    "free_disk_bytes": 86991081472,
+    "projected_free_disk_bytes": 83991081472,
+    "repo_and_venv_bytes": 149998382,
+    "estimated_benchmark_bytes": 3000000000,
+    "projected_total_project_bytes": 3149998382,
+    "project_budget_bytes": 10737418240,
+    "min_free_disk_after_bytes": 2147483648,
+    "free_disk_gb": 81.017,
+    "projected_free_disk_gb": 78.223,
+    "repo_and_venv_gb": 0.14,
+    "estimated_benchmark_gb": 2.794,
+    "projected_total_project_gb": 2.934
+  },
+  "isolated_env_sizes_bytes": {
+    "pymupdf_env": 213147644,
+    "docling_env": 1223638526,
+    "dedicated_cache": 530085553
+  },
+  "dataset": {
+    "ready": false,
+    "status": "NOT_RUN",
+    "issues": [
+      "STUDYREG_BENCHMARK_DATA_DIR or --manifest not configured."
+    ]
+  },
+  "baseline_pymupdf_tesseract": {
+    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+    "runtime_and_resources": {
+      "backend": "pymupdf",
+      "mode": "init-only",
+      "disk_before": {
+        "target_path": "C:\\Users\\avyay\\AppData\\Local\\studyreg-benchmark\\scratch\\init_only",
+        "total_bytes": 490388582400,
+        "used_bytes": 403397500928,
+        "free_bytes": 86991081472,
+        "total_gb": 456.71,
+        "used_gb": 375.693,
+        "free_gb": 81.017
+      },
+      "init_seconds": 0.0877,
+      "adapter_metadata": {
+        "backend": "pymupdf_tesseract",
+        "pymupdf_version": "2.2",
+        "tesseract": {
+          "found": true,
+          "executable": "C:\\Program Files\\Tesseract-OCR\\tesseract.EXE",
+          "version": "tesseract v5.4.0.20240606",
+          "tessdata_dir": "C:\\Program Files\\Tesseract-OCR/tessdata/",
+          "languages": [
+            "eng",
+            "osd"
+          ],
+          "has_deu": false,
+          "has_eng": true
+        },
+        "requested_ocr_languages": "deu+eng",
+        "active_ocr_languages": "eng",
+        "ocr_dpi": 300
+      },
+      "resources": {
+        "peak_rss_bytes": 53481472,
+        "peak_rss_mb": 51.0,
+        "min_system_avail_ram_bytes": 3295326208,
+        "min_system_avail_ram_gb": 3.069,
+        "peak_scratch_bytes": 0,
+        "peak_vram_used_mb": 0,
+        "cache_size_bytes": 530085553,
+        "disk_after_free_bytes": 86991077376,
+        "disk_after_free_gb": 81.017
+      }
+    },
+    "quality_metrics": null
+  },
+  "candidate_docling_cpu": {
+    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+    "runtime_and_resources": {
+      "backend": "docling",
+      "mode": "init-only",
+      "disk_before": {
+        "target_path": "C:\\Users\\avyay\\AppData\\Local\\studyreg-benchmark\\scratch\\init_only",
+        "total_bytes": 490388582400,
+        "used_bytes": 403397505024,
+        "free_bytes": 86991077376,
+        "total_gb": 456.71,
+        "used_gb": 375.693,
+        "free_gb": 81.017
+      },
+      "init_seconds": 13.6961,
+      "adapter_metadata": {
+        "backend": "docling_cpu",
+        "docling_version": "2.159.1",
+        "device": "cpu",
+        "cpu_threads": 4,
+        "do_ocr": true,
+        "do_table_structure": true,
+        "do_layout_analysis": true,
+        "vlm_enabled": false,
+        "requested_ocr_engine": "auto",
+        "active_ocr_engine": "tesseract_cli",
+        "requested_ocr_languages": "deu+eng",
+        "active_ocr_languages": "eng"
+      },
+      "resources": {
+        "peak_rss_bytes": 1019633664,
+        "peak_rss_mb": 972.4,
+        "min_system_avail_ram_bytes": 2327719936,
+        "min_system_avail_ram_gb": 2.168,
+        "peak_scratch_bytes": 0,
+        "peak_vram_used_mb": 0,
+        "cache_size_bytes": 530085553,
+        "disk_after_free_bytes": 86991839232,
+        "disk_after_free_gb": 81.017
+      }
+    },
+    "quality_metrics": null
+  },
+  "licensing": {
+    "pymupdf_env": {
+      "total_packages": 12,
+      "all_clear": false,
+      "flagged_packages": [
+        {
+          "name": "pymupdf",
+          "version": "2.2",
+          "license": "Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License",
+          "review_status": "COPYLEFT_AGPL_FLAG_LEGAL_REVIEW"
+        },
+        {
+          "name": "pymupdf4llm",
+          "version": "2.2",
+          "license": "UNKNOWN",
+          "review_status": "FLAG_LEGAL_REVIEW"
+        },
+        {
+          "name": "pymupdf_layout",
+          "version": "2.2",
+          "license": "UNKNOWN",
+          "review_status": "FLAG_LEGAL_REVIEW"
+        }
+      ],
+      "packages": [
+        {
+          "name": "flatbuffers",
+          "version": "26.12.11",
+          "license": "Apache 2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "networkx",
+          "version": "3.6.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "numpy",
+          "version": "2.4.6",
+          "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "onnxruntime",
+          "version": "1.32.0",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "packaging",
+          "version": "26.4",
+          "license": "Apache-2.0 OR BSD-2-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "protobuf",
+          "version": "7.37.0",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "psutil",
+          "version": "7.2.2",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pymupdf",
+          "version": "2.2",
+          "license": "Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License",
+          "review_status": "COPYLEFT_AGPL_FLAG_LEGAL_REVIEW"
+        },
+        {
+          "name": "pymupdf4llm",
+          "version": "2.2",
+          "license": "UNKNOWN",
+          "review_status": "FLAG_LEGAL_REVIEW"
+        },
+        {
+          "name": "pymupdf_layout",
+          "version": "2.2",
+          "license": "UNKNOWN",
+          "review_status": "FLAG_LEGAL_REVIEW"
+        },
+        {
+          "name": "PyYAML",
+          "version": "6.0.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tabulate",
+          "version": "0.10.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        }
+      ]
+    },
+    "docling_env": {
+      "total_packages": 110,
+      "all_clear": false,
+      "flagged_packages": [
+        {
+          "name": "certifi",
+          "version": "2026.11.20",
+          "license": "MPL-2.0",
+          "review_status": "WEAK_COPYLEFT_REVIEW"
+        },
+        {
+          "name": "tqdm",
+          "version": "4.70.2",
+          "license": "MPL-2.0 AND MIT",
+          "review_status": "WEAK_COPYLEFT_REVIEW"
+        }
+      ],
+      "packages": [
+        {
+          "name": "accelerate",
+          "version": "1.16.0",
+          "license": "Apache",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "annotated-doc",
+          "version": "0.0.7",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "annotated-types",
+          "version": "0.8.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "anyio",
+          "version": "4.16.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "attrs",
+          "version": "26.1.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "beautifulsoup4",
+          "version": "4.15.0",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "certifi",
+          "version": "2026.11.20",
+          "license": "MPL-2.0",
+          "review_status": "WEAK_COPYLEFT_REVIEW"
+        },
+        {
+          "name": "charset-normalizer",
+          "version": "3.5.3",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "click",
+          "version": "8.5.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "colorama",
+          "version": "0.4.6",
+          "license": "BSD License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "colorlog",
+          "version": "6.12.0",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "defusedxml",
+          "version": "0.7.1",
+          "license": "PSFL",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "dill",
+          "version": "0.4.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "doclang",
+          "version": "0.11.0",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "docling",
+          "version": "2.159.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "docling-core",
+          "version": "2.110.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "docling-ibm-models",
+          "version": "4.0.6",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "docling-parse",
+          "version": "7.29.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "docling-slim",
+          "version": "2.159.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "et_xmlfile",
+          "version": "2.0.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "Faker",
+          "version": "40.69.0",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "filelock",
+          "version": "4.6.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "filetype",
+          "version": "1.2.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "fsspec",
+          "version": "2026.9.0",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "h11",
+          "version": "0.16.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "hf-xet",
+          "version": "1.8.2",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "httpcore",
+          "version": "1.0.9",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "httpcore2",
+          "version": "2.18.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "httpx",
+          "version": "0.29.0",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "httpx2",
+          "version": "2.18.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "huggingface_hub",
+          "version": "2.7.0",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "idna",
+          "version": "3.22",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "Jinja2",
+          "version": "3.1.6",
+          "license": "BSD License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "jsonref",
+          "version": "1.1.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "jsonschema",
+          "version": "4.26.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "jsonschema-specifications",
+          "version": "2025.9.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "kernels",
+          "version": "0.19.3",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "langcodes",
+          "version": "3.5.1",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "latex2mathml",
+          "version": "3.81.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "lxml",
+          "version": "6.2.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "mail-parser",
+          "version": "4.15.0",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "markdown-it-py",
+          "version": "4.4.0",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "marko",
+          "version": "2.2.6",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "MarkupSafe",
+          "version": "3.0.4",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "mdurl",
+          "version": "0.1.2",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "mpire",
+          "version": "2.10.2",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "mpmath",
+          "version": "1.3.0",
+          "license": "BSD",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "multiprocess",
+          "version": "0.70.19",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "networkx",
+          "version": "3.6.1",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "numpy",
+          "version": "2.4.6",
+          "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "olefile",
+          "version": "0.47",
+          "license": "BSD",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "omegaconf",
+          "version": "2.4.0",
+          "license": "BSD License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "opencv-python-headless",
+          "version": "5.1.0.95",
+          "license": "Apache 2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "openpyxl",
+          "version": "3.1.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "packaging",
+          "version": "26.4",
+          "license": "Apache-2.0 OR BSD-2-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pandas",
+          "version": "3.1.2",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pillow",
+          "version": "13.0.0",
+          "license": "MIT-CMU",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pluggy",
+          "version": "1.7.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "polyfactory",
+          "version": "3.5.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "psutil",
+          "version": "7.2.2",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pyclipper",
+          "version": "1.4.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pydantic",
+          "version": "2.14.4",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pydantic-settings",
+          "version": "2.16.4",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pydantic_core",
+          "version": "2.50.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "Pygments",
+          "version": "2.21.0",
+          "license": "BSD-2-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pylatexenc",
+          "version": "2.11",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pypdfium2",
+          "version": "5.15.2",
+          "license": "BSD-3-Clause, Apache-2.0, dependency licenses",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "python-dateutil",
+          "version": "4.0.0",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "python-docx",
+          "version": "1.2.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "python-dotenv",
+          "version": "1.2.4",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "python-oxmsg",
+          "version": "0.0.2",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "python-pptx",
+          "version": "1.0.2",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "pywin32",
+          "version": "312",
+          "license": "PSF",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "PyYAML",
+          "version": "6.0.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "rapidocr",
+          "version": "3.10.1",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "referencing",
+          "version": "0.37.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "regex",
+          "version": "2026.12.10",
+          "license": "Apache-2.0 AND CNRI-Python",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "requests",
+          "version": "2.34.2",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "rich",
+          "version": "15.0.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "rpds-py",
+          "version": "2026.9.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "rtree",
+          "version": "1.4.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "safetensors",
+          "version": "0.8.0",
+          "license": "Apache Software License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "scipy",
+          "version": "1.17.1",
+          "license": "BSD License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "semchunk",
+          "version": "3.2.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "setuptools",
+          "version": "84.2.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "shapely",
+          "version": "2.2.0",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "shellingham",
+          "version": "1.5.4",
+          "license": "ISC License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "six",
+          "version": "1.17.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "soupsieve",
+          "version": "4.1.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "sympy",
+          "version": "1.14.0",
+          "license": "BSD",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tabulate",
+          "version": "0.10.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tokenizers",
+          "version": "0.23.3",
+          "license": "Apache Software License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tomlkit",
+          "version": "0.15.3",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "torch",
+          "version": "2.15.0",
+          "license": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "torchvision",
+          "version": "0.29.2",
+          "license": "BSD",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tqdm",
+          "version": "4.70.2",
+          "license": "MPL-2.0 AND MIT",
+          "review_status": "WEAK_COPYLEFT_REVIEW"
+        },
+        {
+          "name": "transformers",
+          "version": "5.27.1",
+          "license": "Apache 2.0 License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tree-sitter",
+          "version": "0.26.1",
+          "license": "MIT License",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tree-sitter-c",
+          "version": "0.24.2",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tree-sitter-javascript",
+          "version": "0.25.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tree-sitter-python",
+          "version": "0.25.0",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tree-sitter-typescript",
+          "version": "0.23.2",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "truststore",
+          "version": "0.10.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "typer",
+          "version": "0.27.3",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "typing-inspection",
+          "version": "0.4.5",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "typing_extensions",
+          "version": "4.16.0",
+          "license": "PSF-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.6",
+          "license": "Apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "urllib3",
+          "version": "2.8.1",
+          "license": "MIT",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "websockets",
+          "version": "17.4",
+          "license": "BSD-3-Clause",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "name": "xlsxwriter",
+          "version": "3.3.6",
+          "license": "BSD-2-Clause",
+          "review_status": "PERMISSIVE"
+        }
+      ]
+    },
+    "docling_model_weights": {
+      "total_models": 2,
+      "all_clear": true,
+      "models": [
+        {
+          "repo_id": "docling-project/docling-layout-heron",
+          "revision": "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8",
+          "license": "apache-2.0",
+          "review_status": "PERMISSIVE"
+        },
+        {
+          "repo_id": "docling-project/docling-models",
+          "revision": "fc0f2d45e2218ea24bce5045f58a389aed16dc23",
+          "license": "cdla-permissive-2.0",
+          "review_status": "PERMISSIVE"
+        }
+      ]
+    }
+  },
+  "gate_decision": {
+    "recommendation": "INCONCLUSIVE",
+    "gates": {
+      "dataset_and_runs": {
+        "passed": false,
+        "status": "NOT_RUN",
+        "reason": "Representative benchmark corpus or paired backend runs incomplete."
+      }
+    }
+  }
+}
