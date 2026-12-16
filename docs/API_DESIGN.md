@@ -51,36 +51,37 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 
 ### 3.1 `GET /api/v1/me`
 - **Auth:** Authenticated Bearer JWT (`OIDC` / dev).
-- **Response (`200 OK`):** `PrincipalSummaryResponse` (`user_id`, `global_role`, `program_memberships: list[{study_program_id, program_code, title, program_role}]`).
+- **Response (`200 OK`):** `PrincipalSummaryResponse` (`user_id`, `global_role`, `program_memberships: list[{study_program_id, institution_id, program_code, title, role, status}]`).
 
 ### 3.2 `GET /api/v1/programs` & `GET /api/v1/programs/{program_id}`
 - **Purpose:** List study programs the caller is authorized to browse/query (zero hardcoded MPMD/MBS lists in UI).
-- **Query Params:** `institution: str | None`, `q: str | None`, `include_inactive: bool = False`, `limit`, `offset`.
-- **Response (`200 OK`):** `StudyProgramListResponse` (`id`, `institution`, `program_code`, `title`, `degree_type`, `faculty`, `default_language`, `is_active`) and detail including applicable `RegulationSummary` records (`applicability_scope`, `is_primary`, current version).
+- **Query Params:** `institution_id: UUID | None`, `q: str | None`, `include_inactive: bool = False`, `limit`, `offset`.
+- **Response (`200 OK`):** `StudyProgramListResponse` (`id`, `institution_id`, `institution_name`, `program_code`, `title`, `degree_type`, `faculty`, `default_language`, `is_active`) and detail including applicable `RegulationSummary` records (`applicability_scope`, `is_primary`, current version).
 
-### 3.3 `POST /api/v1/admin/programs` & `PATCH /api/v1/admin/programs/{program_id}`
+### 3.3 `POST /api/v1/admin/institutions`, `POST /api/v1/admin/programs` & `PATCH /api/v1/admin/programs/{program_id}`
 - **Auth:** `Platform Administrator` only (`403` for Coordinator/Faculty/Student).
-- **Request:** `StudyProgramCreateRequest` (`institution`, `program_code` unique per institution, `title`, `degree_type`, `faculty`, `default_language`).
-- **Audit:** Records `PROGRAM_CREATED` / `PROGRAM_UPDATED` in `security_audit_logs`.
+- **Request:** `InstitutionCreateRequest` (`name: str`, `is_active: bool = True`); `StudyProgramCreateRequest` (`institution_id: UUID`, `program_code` unique within `institution_id`, `title`, `degree_type`, `faculty`, `default_language`).
+- **Audit:** Records `INSTITUTION_CREATED` / `PROGRAM_CREATED` / `PROGRAM_UPDATED` in `security_audit_logs`.
 
 ### 3.4 `POST /api/v1/admin/programs/{program_id}/regulations` & `DELETE .../regulations/{regulation_id}`
-- **Purpose:** Link/unlink a `Regulation` to a `StudyProgram` via `ProgramRegulationApplicability` (`is_primary`, `effective_from`, `effective_to`), updating `corpus_fingerprint` **within the same PostgreSQL transaction** so prior semantic cache entries become immediately unreachable (async best-effort Redis cleanup follows commit).
+- **Purpose:** Link/unlink a same-institution `Regulation` to a `StudyProgram` via `ProgramRegulationApplicability` (`is_primary`, `effective_from`, `effective_to`), updating affected `study_programs.corpus_fingerprint` **within the same PostgreSQL transaction** while holding a row lock on the parent `Regulation` (`FOR UPDATE`) so prior semantic cache entries become immediately unreachable (async best-effort Redis cleanup follows commit).
 - **Applicability & Cardinality Rules:**
-  - `program_specific`: requires explicit link (`== 1` program; rejecting attempts to link a second program with `409`/`422`).
+  - `program_specific`: requires explicit link (`== 1` program; DB partial unique index `uq_pra_single_program_specific` + lock-guarded check reject a second program with `409`/`422`).
   - `shared`: requires explicit links (`>= 2` programs before activation/publishing; `422` on invalid cardinality).
   - `institution_wide`: cannot be added to `program_regulation_applicability` (`422` rejected; DB `CHECK` + composite FK enforces `0` links).
+  - Cross-institution links rejected by composite same-institution FK (`422`/`409`).
 - **Auth:** `Platform Administrator` OR assigned `Program Coordinator` for `program_id` (excluding `institution_wide` regulations, which remain `Platform Administrator`-only).
 
 ### 3.5 `PUT /api/v1/admin/programs/{program_id}/memberships/{user_id}` & `GET /api/v1/admin/audit-logs`
-- **Auth:** `Platform Administrator` only. Grants/updates/revokes multi-program `UserProgramMembership` roles (`student | faculty | program_coordinator`) and inspects PII-scrubbed security audit events.
+- **Auth:** `Platform Administrator` only. Upserts current `UserProgramMembership` (`role`: `student | faculty | program_coordinator`, `status`: `active | suspended | revoked`, `expires_at`) and queries `security_audit_logs` indexed by `occurred_at`, `actor_type`, `actor_user_id`, `action`, `institution_id`, and `study_program_id`.
 
 ---
 
 ## 4. Regulations, Versions, Documents & Previews
 
 ### 4.1 `POST /api/v1/admin/regulations`, `POST .../versions`, `POST .../activate`
-- **Extended Fields:** `RegulationCreateRequest` includes `applicability_scope: Literal["program_specific", "shared", "institution_wide"]`, `visibility: Literal["public", "program_members", "staff_only", "admin_only"]`, and optional initial `study_program_ids: list[UUID]`.
-- **Auth:** `Platform Administrator` for `institution_wide` or multi-program `shared` regulations; assigned `Program Coordinator` allowed for their `program_specific` regulations. Version activation atomically updates `is_current=True` and bumps affected `corpus_fingerprint`s.
+- **Extended Fields:** `RegulationCreateRequest` includes `institution_id: UUID`, `applicability_scope: Literal["program_specific", "shared", "institution_wide"]`, `visibility: Literal["public", "program_members", "staff_only", "admin_only"]`, and optional initial `study_program_ids: list[UUID]`.
+- **Auth:** `Platform Administrator` for `institution_wide` or multi-program `shared` regulations; assigned `Program Coordinator` allowed for their `program_specific` regulations. Version activation locks parent `Regulation`, validates cardinality (`program_specific == 1`, `shared >= 2`, `institution_wide == 0`), updates `is_current=True`, and bumps affected `study_programs.corpus_fingerprint` (`program_specific`/`shared`) or `institutions.corpus_fingerprint` (`institution_wide`) inside the same transaction.
 
 ### 4.2 `POST /api/v1/admin/documents/upload` *(Implemented; RBAC Upgrade Planned Phase 1D)*
 - **Current Implemented Contract (`src/studyreg/api/routes/documents.py`):** Protected by fail-closed `require_admin` (`ADMIN_API_TOKEN` bearer token, `401` / `503`), accepting `multipart/form-data` (`file`, `regulation_version_id`, `language`, `document_type`), returning `202 Accepted` (`DocumentUploadResponse`) via `UploadOrchestrationService`.

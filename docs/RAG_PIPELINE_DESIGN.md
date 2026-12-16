@@ -38,15 +38,15 @@ flowchart TD
 
 Hardcoded program assumptions (e.g., MPMD-only defaults) are strictly forbidden. For any requested `study_program_id` and verified caller:
 
-1. **Resolve Program Record:** Load active `StudyProgram` row (`study_programs.id = :program_id AND is_active = TRUE`).
-2. **Determine Applicable Regulations, Cardinality Rules & Versions:** Join `chunks c` → `source_documents sd` → `regulation_versions rv` → `regulations r` and enforce **all four predicates** (relying on the domain/DB applicability semantics: `program_specific` has `== 1` explicit link; `shared` has `>= 2` explicit links; `institution_wide` has `0` join links and applies across the institution):
+1. **Resolve Program & Institution Records:** Load active `StudyProgram` (`study_programs.id = :program_id AND is_active = TRUE`) joined to its active `Institution` (`institutions.id = study_programs.institution_id AND is_active = TRUE`).
+2. **Determine Applicable Regulations, Cardinality Rules & Versions:** Join `chunks c` → `source_documents sd` → `regulation_versions rv` → `regulations r` and enforce **all four predicates** (relying on the domain/DB applicability semantics: `program_specific` has `== 1` explicit link; `shared` has `>= 2` explicit links; `institution_wide` has `0` join links and applies across active programs in the same `institution_id`):
    - **Document Eligibility (Preserving Degraded Corpus Policy):**
      ```sql
      (sd.processing_status IN ('completed', 'partial'))
      OR (sd.processing_status = 'degraded' AND sd.active_ingestion_job_id IS NOT NULL)
      ```
    - **Version Scoping:** Filter `rv.id = :explicit_version_id` if a historical/cohort version is explicitly requested (within permitted access), else `rv.is_current = TRUE`.
-   - **Program Applicability (Three-Way Scope Without 1:1 Lock):**
+   - **Program Applicability (Same-Institution Three-Way Scope):**
      ```sql
      (
          (r.applicability_scope IN ('program_specific', 'shared')
@@ -55,15 +55,16 @@ Hardcoded program assumptions (e.g., MPMD-only defaults) are strictly forbidden.
               FROM studyreg.program_regulation_applicability pra
               WHERE pra.regulation_id = r.id
                 AND pra.study_program_id = :program_id
+                AND pra.institution_id = :program_institution_id
                 AND (pra.effective_from IS NULL OR pra.effective_from <= CURRENT_DATE)
                 AND (pra.effective_to IS NULL OR pra.effective_to >= CURRENT_DATE)
           ))
          OR
          (r.applicability_scope = 'institution_wide'
-          AND r.institution = :program_institution)
+          AND r.institution_id = :program_institution_id)
      )
      ```
-   - **Visibility Authorization:** `r.visibility IN (:caller_permitted_visibilities)` (computed deterministically by `AuthorizationPolicy` from user role + membership in `:program_id`).
+   - **Visibility Authorization:** `r.visibility IN (:caller_permitted_visibilities)` (computed deterministically by `AuthorizationPolicy` from user role + membership status in `:program_id`, obeying `AUTH_ALLOW_ANONYMOUS_PUBLIC=False` pilot default).
 3. **Strict Exclusion Guarantee:** Any `program_specific` regulation for another program (e.g., `MBS` when querying `MPMD`) or unlinked `shared` handbook never enters `tsvector`, `pgvector`, RRF fusion, reranking, or LLM context.
 
 ---
@@ -89,7 +90,7 @@ Every RedisVL vector search applies **exact pre-filters** (`Tag` / exact fields)
 2. `effective_scope_hash`: Hash of applicable `(regulation_id, regulation_version_id)` tuples resolved for `(program_id, requested_version)`.
 3. `permission_scope_hash`: Hash of the caller's permitted `visibility` set (e.g., `public` vs. `public,program_members` vs. `public,program_members,staff_only`)—guaranteeing privileged answers never leak to lower-privilege roles.
 4. `language`: Normalized answer language (`de` | `en`).
-5. `corpus_fingerprint`: Monotonic hash bumped in PostgreSQL whenever applicable regulations change (Section 3.5).
+5. `corpus_fingerprint`: Effective lowercase 64-hex SHA-256 computed deterministically from PostgreSQL-committed fingerprints (`sha256(f"program:{study_program.corpus_fingerprint}|institution:{institution.corpus_fingerprint}".encode("utf-8")).hexdigest()`, Section 3.5).
 6. `embedding_model` + `embedding_model_revision` + `embedding_dimensions`.
 7. `llm_model` + `llm_model_revision` + `prompt_version`.
 
@@ -100,13 +101,14 @@ Every RedisVL vector search applies **exact pre-filters** (`Tag` / exact fields)
 - Responses that fail deterministic `[Cx]` citation verification.
 
 ### 3.5 Invalidation Consistency Model, Thresholding & Fail-Open Safety
-- **PostgreSQL-Committed Fingerprint + Async Best-Effort Redis Cleanup (No Atomic PG/Redis 2PC):**
-  1. Update `StudyProgram.corpus_fingerprint` (and `institution_wide` epoch) **inside PostgreSQL within the same successful corpus-changing transaction** (Transaction C on Flow A/B commit, `RegulationVersion` activation/archiving, or `ProgramRegulationApplicability` updates).
-  2. Commit the corpus changes and updated `corpus_fingerprint` **together in one ACID PostgreSQL transaction**—never claiming atomic cross-system PostgreSQL/Redis two-phase commits.
-  3. Online RAG requests read the newly committed `corpus_fingerprint` from PostgreSQL and include it in `CacheScopeKey` filters during `SemanticCacheProvider.lookup()`.
-  4. All prior cache entries tagged with old fingerprints become **immediately unreachable** right after PostgreSQL commits.
-  5. Active Redis deletion (`invalidate_program_scope`) runs **asynchronously as best-effort cleanup** after commit alongside TTL expiration (`86400s`) and `maxmemory` `volatile-ttl` eviction.
-  6. **Redis outage never blocks PostgreSQL RAG** (`fail-open`).
+- **PostgreSQL-Committed Fingerprints + Async Best-Effort Redis Cleanup (No Atomic PG/Redis 2PC):**
+  1. Stored fingerprints live strictly on `institutions.corpus_fingerprint` (`institution_wide` changes) and `study_programs.corpus_fingerprint` (`program_specific` / `shared` changes)—never on `regulations`.
+  2. Update affected `study_programs.corpus_fingerprint` and/or `institutions.corpus_fingerprint` **inside PostgreSQL within the same successful corpus-changing transaction** (Transaction C on Flow A/B commit, `RegulationVersion` activation/archiving, or `ProgramRegulationApplicability` edits).
+  3. Commit the corpus/link changes and updated fingerprints **together in one ACID PostgreSQL transaction**—never claiming atomic cross-system PostgreSQL/Redis two-phase commits.
+  4. Online RAG requests read both committed fingerprints from PostgreSQL, derive the canonical `effective_corpus_fingerprint` (`sha256(f"program:{program_fp}|institution:{institution_fp}")`), and include it in `CacheScopeKey` filters during `SemanticCacheProvider.lookup()`.
+  5. All prior cache entries tagged with superseded fingerprints become **immediately unreachable** right after PostgreSQL commits.
+  6. Active Redis deletion (`invalidate_program_scope`) runs **asynchronously as best-effort cleanup** after commit alongside TTL expiration (`86400s`) and `maxmemory` `volatile-ttl` eviction.
+  7. **Redis outage never blocks PostgreSQL RAG** (`fail-open`).
 - **Similarity Threshold:** Default cosine distance threshold **`0.08`** (much stricter than `0.20` generic defaults), validated on an evaluation suite containing legal near-misses (e.g., *"1. Wiederholung"* vs. *"2. Wiederholung"*, *"Bachelor"* vs. *"Master"*).
 - **Security Re-Check on Hit:** A cache hit returns stored citation `(chunk_id, document_id)` IDs; `QueryUseCase` verifies `AuthorizationPolicy` for the active principal and checks preview availability flags before returning—never bypassing auth or citation safety.
 - **Fail-Open Resilience:** Redis timeouts (`<= 100 ms`), connection drops, or RediSearch index errors are caught inside `RedisSemanticCacheAdapter`, increment `cache_error_total`, log a sanitized warning, and fall through seamlessly to PostgreSQL hybrid retrieval.

@@ -82,22 +82,22 @@ Universities operate dozens of overlapping degree programs, each governed by gen
 ### Journey 1: Student Asks a Program-Scoped Question (With Optional Semantic Cache)
 1. **Sign-In & Program Selection:** Anna signs in via the configured OIDC `IdentityProvider` (**login-required default** for the initial pilot; anonymous access to `public` documents is disabled unless explicitly enabled by institutional configuration). React loads only the `StudyProgram`s she is authorized to view and sets her selected `study_program_id`.
 2. **Query Submission:** She asks: *"How many retake attempts do I have for a compulsory module, and when is the medical certificate due?"*
-3. **Authorization & Scope Resolution:** FastAPI authenticates her principal, checks program membership/visibility permissions, computes `effective_corpus_scope` (combining program-specific FPO + linked `shared` handbooks + `institution_wide` APO for that university) and `corpus_fingerprint`, scrubs any transient PII before telemetry/external LLM calls, and embeds the query once (`384`-dim E5).
+3. **Authorization & Scope Resolution:** FastAPI authenticates her principal, checks `UserProgramMembership` and visibility permissions, derives the deterministic effective `corpus_fingerprint` over `study_programs.corpus_fingerprint` and `institutions.corpus_fingerprint` alongside `effective_corpus_scope` (combining program-specific FPO + linked `shared` handbooks + matching-institution `institution_wide` APO), scrubs any transient PII before telemetry/external LLM calls, and embeds the query once (`384`-dim E5).
 4. **Scoped Semantic Cache Lookup (Optional Redis):** `SemanticCacheProvider` checks RedisVL using cosine similarity + strict metadata filters (`program_id`, `permission_scope_hash`, `language`, `corpus_fingerprint`, `embedding_model`, `llm_model`, `prompt_version`).
    - On a **validated hit**, FastAPI verifies citation access and streams the cached answer and verbatim citations immediately (`< 50 ms` retrieval+gen overhead).
    - On a **miss, bypass, or Redis outage (fail-open)**, FastAPI executes full program-scoped PostgreSQL hybrid search (`pgvector` + `tsvector`), optional reranking, `LLMClient` generation, deterministic `[Cx]` citation verification, and—if non-sensitive and verified—writes back to the cache.
 5. **Inspection & Disclaimer:** Anna clicks citation pills to view verbatim excerpts and rendered PNG page previews via controlled backend endpoints alongside the persistent legal disclaimer.
 
 ### Journey 2: Onboarding a New Program (e.g., MBS After MPMD) With Zero Code Changes
-1. **Program Creation:** Lukas (Platform Administrator) creates the new `StudyProgram` record (`program_code="MBS"`, `institution=...`, `degree_type=...`) via `POST /api/v1/admin/programs`.
-2. **Applicability Linkage:** Lukas links the existing `institution_wide` APO automatically by matching institution, links any `shared` module handbook via `ProgramRegulationApplicability`, and assigns Katrin as `Program Coordinator` for `MBS`.
-3. **Document Ingestion:** Katrin uploads MBS's new `FPO` PDF and creates its `RegulationVersion`. The asynchronous worker parses prose/tables/OCR scans and activates the corpus in Transaction C, updating MBS's `corpus_fingerprint`.
+1. **Program Creation:** Lukas (Platform Administrator) ensures the target `Institution` record exists and creates the new `StudyProgram` record (`institution_id=...`, `program_code="MBS"`, `degree_type=...`) via `POST /api/v1/admin/programs`.
+2. **Applicability Linkage:** The institution's existing `institution_wide` APO applies automatically without redundant join links; Lukas links any `shared` module handbook via `ProgramRegulationApplicability`, and assigns Katrin as `Program Coordinator` for `MBS`.
+3. **Document Ingestion:** Katrin uploads MBS's new `FPO` PDF and creates its `RegulationVersion`. The asynchronous worker parses prose/tables/OCR scans and commits Transaction C together with MBS's updated `study_programs.corpus_fingerprint`.
 4. **Immediate Availability:** MBS immediately appears in the React UI and Q&A endpoints—zero code edits, zero redeployments.
 
 ### Journey 3: Coordinator Uploads Mixed/Scanned PDF & Invalidates Stale Cache
 1. Katrin uploads a 65-page regulation PDF (55 digital pages + 10 scanned *Anlagen*) scoped to her assigned program.
 2. FastAPI validates authorization for that program, stages/promotes the PDF safely, and commits Transaction A (`SourceDocument` + `IngestionJob`).
-3. When the worker finishes Transaction C (and activates the new `RegulationVersion`), the program's `corpus_fingerprint` updates atomically so prior cached answers for superseded versions never serve stale rules.
+3. When the worker finishes Transaction C (or Katrin activates the new `RegulationVersion`), the affected `study_programs.corpus_fingerprint` (or `institutions.corpus_fingerprint` for `institution_wide` rules) updates in the same PostgreSQL transaction so old cache entries become immediately unreachable (with post-commit best-effort Redis cleanup).
 
 ### Journey 4: Safe Abstention & Non-Cached Sensitive Questions
 1. A student asks *"My Matrikelnummer is 123456 and my email is a@b.de—can I take an exam on July 12?"*

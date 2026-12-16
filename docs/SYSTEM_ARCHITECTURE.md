@@ -22,7 +22,7 @@ StudyReg AI is evolving from a single-program regulation assistant into a **modu
 | Layer / Package | Implemented Baseline (Phase 0 – Stage 2C-C3) | Planned Extensions (Phase 1D–2 & Stage 2+) |
 | :--- | :--- | :--- |
 | **Config** (`src/studyreg/config/`) | `Settings` (`settings.py`), DB pool safety (`<= 10`), `EU_API_BASE_URL` strict checks, worker/reconciliation settings | Add `CACHE_*`, `AUTH_*` (`OIDC_*`), `STORAGE_PROVIDER`, `S3_*`, `PARSER_PROVIDER`, provider concurrency limits |
-| **Database & Migrations** (`db/`, `alembic/`) | `f942459f5664` head: 14+ tables, composite FKs, `upload_intents`, lease-fenced `ingestion_jobs`, `source_documents` corpus/preview pointers, `query_logs`, `feedback` | Next migration (Phase 1D): `study_programs`, `program_regulation_applicability`, `users`, `user_program_memberships`, `security_audit_logs`, `corpus_fingerprints`, `regulations.applicability_scope`/`visibility`, `query_logs.study_program_id` |
+| **Database & Migrations** (`db/`, `alembic/`) | `f942459f5664` head: 14+ tables, composite FKs, `upload_intents`, lease-fenced `ingestion_jobs`, `source_documents` corpus/preview pointers, `query_logs`, `feedback` | Next migration (Phase 1D-A): `institutions`, `study_programs`, `program_regulation_applicability`, `users`, `user_program_memberships`, `security_audit_logs`, `regulations` (`institution_id` replacing `institution` string, `applicability_scope`, `visibility`), `query_logs.study_program_id` |
 | **Domain** (`src/studyreg/domain/`) | Pure helpers partially inside services/validators | Dedicated pure-Python rules: applicability resolution, RBAC membership evaluation, `[Cx]` verification, cache-scope key builder |
 | **Providers** (`src/studyreg/providers/`) | `EmbeddingProvider`, `LLMClient`, mocks, `factory.py`, sanitized `ProviderError` hierarchy, `OutboundLLMRequest` | `LocalE5EmbeddingProvider`, `LocalLLMClient` / `EUAPILLMClient`, **`SemanticCacheProvider`** (`NoOpSemanticCache`, `RedisSemanticCacheAdapter`), provider `health_check()` & retry/semaphore wrappers |
 | **Security & Auth** (`src/studyreg/security/`) | `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `require_admin` (`ADMIN_API_TOKEN` bootstrap on upload) | **`IdentityProvider`** (OIDC/JWKS + dev adapter), **`AuthorizationPolicy`** (RBAC + multi-program checks), worker service-to-service auth, audit logger |
@@ -103,6 +103,9 @@ Phase 1D extends the implemented 14+ tables (`f942459f5664` head) with multi-pro
 
 ```mermaid
 erDiagram
+    INSTITUTIONS ||--o{ STUDY_PROGRAMS : owns
+    INSTITUTIONS ||--o{ REGULATIONS : owns
+    INSTITUTIONS ||--o{ SECURITY_AUDIT_LOGS : scopes
     STUDY_PROGRAMS ||--o{ PROGRAM_REGULATION_APPLICABILITY : governs
     REGULATIONS ||--o{ PROGRAM_REGULATION_APPLICABILITY : applies_to
     REGULATIONS ||--o{ REGULATION_VERSIONS : versions
@@ -122,21 +125,76 @@ erDiagram
     QUERY_LOGS ||--o{ FEEDBACK : receives
 ```
 
-### Key New / Extended Tables (Planned Phase 1D-A Migration)
-1. **`studyreg.study_programs`**: `id`, `institution`, `program_code` (unique per institution, e.g., `MPMD`, `MBS`), `title`, `degree_type`, `faculty`, `default_language`, `corpus_fingerprint` (updated in-transaction on corpus/link/version changes), `is_active`, timestamps.
-2. **`studyreg.program_regulation_applicability`**: `(study_program_id, regulation_id)` PK/unique, `regulation_applicability_scope` (composite FK referencing `regulations(id, applicability_scope)` with `CHECK (regulation_applicability_scope IN ('program_specific', 'shared'))` plus partial unique index `uq_pra_single_program_specific` enforcing max `1` link for `'program_specific'`), `is_primary`, `effective_from`, `effective_to`, `notes`, `created_at` (`ON DELETE RESTRICT`). Replaces any 1:1 program assumption while enforcing:
-   - `program_specific`: exact explicit link (`== 1` program),
-   - `shared`: explicit multi-program links (`>= 2` programs, validated in service/domain/trigger before publishing),
-   - `institution_wide`: `0` rows in `program_regulation_applicability` (DB-blocked via `CHECK` + composite FK), applying across active programs of that `institution`.
-3. **`studyreg.regulations` additions**:
-   - `applicability_scope`: `'program_specific' | 'shared' | 'institution_wide'` (plus `UniqueConstraint("id", "applicability_scope")` supporting the composite FK above)
-   - `visibility`: `'public' | 'program_members' | 'staff_only' | 'admin_only'` (under login-required pilot default `AUTH_ALLOW_ANONYMOUS_PUBLIC=False`, `'public'` alone never grants unauthenticated anonymous access)
-   - `institution_corpus_version` / fingerprint tracking.
-4. **`studyreg.users` & `studyreg.user_program_memberships`**:
-   - `users`: `id`, `issuer`, `external_subject`, `unique(issuer, external_subject)`, `global_role` (`student | faculty | program_coordinator | platform_admin`), `is_active`, minimal GDPR metadata.
-   - `user_program_memberships`: `(user_id, study_program_id)` unique, `program_role` (`student | faculty | program_coordinator`), `granted_by_user_id`, `expires_at`, timestamps.
-5. **`studyreg.security_audit_logs`**: append-only (`actor_user_id`, `actor_type`, `action`, `target_type`, `target_id`, `study_program_id`, `outcome`, `sanitized_details` JSONB, `created_at`).
-6. **`studyreg.query_logs` addition**: nullable `study_program_id` FK (`ON DELETE RESTRICT`) + `cache_hit` (`boolean`, default `false`) + `cache_scope_hash`.
+### Authoritative Schema Additions & Extensions (Planned Phase 1D-A Migration)
+
+1. **`studyreg.institutions`** (No `institution_code` column in this phase):
+   - `id`: UUID PK
+   - `name`: `VARCHAR(255)`, `NOT NULL`, `UNIQUE`
+   - `is_active`: `BOOLEAN`, `NOT NULL`, default `TRUE`
+   - `corpus_fingerprint`: `VARCHAR(64)`, `NOT NULL`, lowercase SHA-256 hex initialized to `SHA-256(b"")` (`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`); tracks `institution_wide` regulations for that institution.
+   - `created_at`, `updated_at`: `DateTime(timezone=True)`, `NOT NULL`, `func.now()`.
+
+2. **`studyreg.study_programs`**:
+   - `id`: UUID PK
+   - `institution_id`: UUID `NOT NULL` FK → `institutions.id` (`ON DELETE RESTRICT`)
+   - `program_code`: `VARCHAR(100)`, `NOT NULL`; `UniqueConstraint("institution_id", "program_code", name="uq_study_programs_institution_code")`
+   - `title`: `VARCHAR(500)`, `NOT NULL`; `degree_type`: `VARCHAR(64)`, `NOT NULL`; `faculty`: `VARCHAR(255)` nullable; `default_language`: `VARCHAR(16)`, `NOT NULL`
+   - `corpus_fingerprint`: `VARCHAR(64)`, `NOT NULL`, lowercase SHA-256 hex initialized to `SHA-256(b"")`; tracks `program_specific` and linked `shared` regulations for that program.
+   - `is_active`: `BOOLEAN`, `NOT NULL`, default `TRUE`; `created_at`, `updated_at`: `TimestampMixin`
+   - Candidate key: `UniqueConstraint("id", "institution_id", name="uq_study_programs_id_institution")` for same-institution composite FKs.
+
+3. **`studyreg.regulations` modifications & `regulations.institution` migration**:
+   - **Legacy column migration sequence (single Alembic revision, zero dual truth):**
+     1. Create `studyreg.institutions`.
+     2. Backfill one `institutions` row per distinct existing `regulations.institution` name.
+     3. Add nullable `regulations.institution_id` and populate it by matching `institutions.name = regulations.institution`.
+     4. Verify all existing `regulations` rows have a valid non-null `institution_id`.
+     5. Set `regulations.institution_id` `NOT NULL` + FK → `institutions.id` (`ON DELETE RESTRICT`).
+     6. Drop the legacy `regulations.institution` VARCHAR column in the same upgrade.
+     *(Downgrade restores `regulations.institution` `VARCHAR(255)` from `institutions.name` and verifies `NOT NULL` before dropping `institution_id`, child tables, and `institutions`.)*
+   - Added columns:
+     - `applicability_scope`: `VARCHAR(32)`, `NOT NULL`, `CHECK (applicability_scope IN ('program_specific', 'shared', 'institution_wide'))`
+     - `visibility`: `VARCHAR(32)`, `NOT NULL`, `CHECK (visibility IN ('public', 'program_members', 'staff_only', 'admin_only'))` (under login-required pilot default `AUTH_ALLOW_ANONYMOUS_PUBLIC=False`, `'public'` alone never grants unauthenticated anonymous access)
+   - Candidate key: `UniqueConstraint("id", "institution_id", "applicability_scope", name="uq_regulations_id_inst_scope")`.
+   - **Do NOT add `corpus_fingerprint` to `regulations`.** Effective fingerprint for a selected program is computed deterministically as lowercase 64-char SHA-256 hex over:
+     `sha256(f"program:{study_program.corpus_fingerprint}|institution:{institution.corpus_fingerprint}".encode("utf-8")).hexdigest()`.
+
+4. **`studyreg.program_regulation_applicability`**:
+   - `id`: UUID PK; `study_program_id`: UUID `NOT NULL`; `regulation_id`: UUID `NOT NULL`; `institution_id`: UUID `NOT NULL`
+   - `regulation_applicability_scope`: `VARCHAR(32)`, `NOT NULL`, `CHECK (regulation_applicability_scope IN ('program_specific', 'shared'))`
+   - `is_primary`: `BOOLEAN`, `NOT NULL`, default `FALSE`; `effective_from`: `DATE` nullable; `effective_to`: `DATE` nullable (`valid_effective_dates`); `created_at`, `updated_at`
+   - Constraints & Indexes:
+     - `UniqueConstraint("study_program_id", "regulation_id", name="uq_pra_program_regulation")`
+     - `ForeignKeyConstraint(["study_program_id", "institution_id"], ["studyreg.study_programs.id", "studyreg.study_programs.institution_id"], ondelete="RESTRICT", name="fk_pra_program_same_institution")`
+     - `ForeignKeyConstraint(["regulation_id", "institution_id", "regulation_applicability_scope"], ["studyreg.regulations.id", "studyreg.regulations.institution_id", "studyreg.regulations.applicability_scope"], ondelete="RESTRICT", name="fk_pra_regulation_same_inst_scope")`
+     - Partial unique index `uq_pra_single_program_specific` on `(regulation_id) WHERE regulation_applicability_scope = 'program_specific'` (enforcing max 1 program link in PostgreSQL)
+   - Concurrency note: PostgreSQL enforces max link cardinality (`program_specific <= 1`, `institution_wide == 0`) and cross-institution isolation directly; future application services must serialize applicability/publication changes by locking the parent `regulations` row (`FOR UPDATE`) in the same transaction that validates minimum cardinality (`program_specific == 1`, `shared >= 2`) and updates affected `study_programs.corpus_fingerprint` values.
+
+5. **`studyreg.users`** (No email or display name in this phase):
+   - `id`: UUID PK; `issuer`: `VARCHAR(512)`, `NOT NULL`; `external_subject`: `VARCHAR(512)`, `NOT NULL`
+   - `global_role`: `VARCHAR(32)`, nullable, `CHECK (global_role IS NULL OR global_role = 'platform_admin')` (platform administration is global and strictly separate from program memberships)
+   - `is_active`: `BOOLEAN`, `NOT NULL`, default `TRUE`; `created_at`, `updated_at`
+   - `UniqueConstraint("issuer", "external_subject", name="uq_users_issuer_subject")`
+
+6. **`studyreg.user_program_memberships`** (Current membership record per `(user_id, study_program_id)`; history in `security_audit_logs`):
+   - `id`: UUID PK; `user_id`: `NOT NULL` FK → `users.id` (`ON DELETE RESTRICT`); `study_program_id`: `NOT NULL` FK → `study_programs.id` (`ON DELETE RESTRICT`)
+   - `role`: `VARCHAR(32)`, `NOT NULL`, `CHECK (role IN ('student', 'faculty', 'program_coordinator'))`
+   - `status`: `VARCHAR(32)`, `NOT NULL`, `CHECK (status IN ('active', 'suspended', 'revoked'))`
+   - `granted_by_user_id`: nullable FK → `users.id` (`ON DELETE SET NULL`); `granted_at`: `DateTime(timezone=True)` `NOT NULL`; `expires_at`: `DateTime(timezone=True)` nullable; `created_at`, `updated_at`
+   - Constraints: `UniqueConstraint("user_id", "study_program_id", name="uq_user_program_memberships_user_program")`, `CheckConstraint("expires_at IS NULL OR expires_at > granted_at", name="expires_after_granted")`.
+
+7. **`studyreg.security_audit_logs`** (Append-only; never stores credentials/tokens/unnecessary PII):
+   - `id`: UUID PK; `occurred_at`: `DateTime(timezone=True)` `NOT NULL` (`server_default=func.now()`)
+   - `actor_type`: `VARCHAR(32)`, `NOT NULL`, `CHECK (actor_type IN ('human_user', 'worker_service', 'reconciler_job', 'break_glass_token'))`
+   - `actor_user_id`: nullable FK → `users.id` (`ON DELETE RESTRICT`); `actor_identifier`: nullable `VARCHAR(255)`
+   - `action`: `VARCHAR(100)` `NOT NULL`; `resource_type`: `VARCHAR(64)` `NOT NULL`; `resource_id`: nullable UUID
+   - `institution_id`: nullable FK → `institutions.id` (`ON DELETE RESTRICT`); `study_program_id`: nullable FK → `study_programs.id` (`ON DELETE RESTRICT`)
+   - `outcome`: `VARCHAR(16)`, `NOT NULL`, `CHECK (outcome IN ('succeeded', 'denied', 'failed'))`; `request_id`: nullable `VARCHAR(128)`; `metadata`: `JSONB` `NOT NULL`
+   - Actor pairing `CHECK`: `human_user` requires `actor_user_id IS NOT NULL AND actor_identifier IS NULL`; non-human actor types require `actor_user_id IS NULL AND actor_identifier IS NOT NULL AND char_length(btrim(actor_identifier)) > 0`.
+   - Indexes: `(occurred_at)`, `(actor_type, occurred_at)`, `(actor_user_id, occurred_at)`, `(action, occurred_at)`, `(institution_id, occurred_at)`, `(study_program_id, occurred_at)`.
+
+8. **`studyreg.query_logs` extension**:
+   - Nullable `study_program_id` FK → `study_programs.id` (`ON DELETE RESTRICT`) + index `(study_program_id, created_at)`. Preserves historical rows and existing `fk_query_logs_version_same_regulation` constraint; authenticated `/api/v1/query` requires `study_program_id` on new queries.
 
 ---
 

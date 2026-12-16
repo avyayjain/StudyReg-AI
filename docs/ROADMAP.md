@@ -42,34 +42,39 @@ flowchart LR
     D1C --> D1D
 ```
 
-### Stage 1D-A — Domain & Database Design
+### Stage 1D-A — Domain and Database Design
 - **Dependencies:** Existing Phase 1B schema head (`f942459f5664`).
 - **Scope:**
-  - Pure-Python domain rules (`src/studyreg/domain/`): 3-way applicability rules (`program_specific` `== 1`, `shared` `>= 2`, `institution_wide` `== 0`), RBAC policy primitives, and `CacheScopeKey` / `corpus_fingerprint` helpers.
-  - Alembic migration adding `study_programs` (with `corpus_fingerprint`), `regulations` (`applicability_scope`, `visibility`, `UniqueConstraint("id", "applicability_scope")`), `program_regulation_applicability` (composite FK + `CHECK (regulation_applicability_scope IN ('program_specific', 'shared'))` + partial unique index `uq_pra_single_program_specific`), `users`, `user_program_memberships`, `security_audit_logs`, and `query_logs.study_program_id`, plus ORM models (`src/studyreg/models/`).
-- **Acceptance Criteria:** Migration upgrades/downgrades cleanly on PostgreSQL 15; live SQL constraint tests prove DB rejects `institution_wide` links and `> 1` `program_specific` links; pure-Python domain unit tests pass with zero DB/HTTP dependencies.
+  - Pure-Python domain rules (`src/studyreg/domain/`): 3-way applicability validation distinguishing draft/inactive vs. activated/published records (`program_specific == 1`, `shared >= 2`, `institution_wide == 0`), typed validation errors, and deterministic canonical effective `corpus_fingerprint` calculation (`sha256(f"program:{program_fp}|institution:{inst_fp}")`).
+  - One Alembic migration upgrading cleanly from `f942459f5664` (plus ORM models):
+    - Create `institutions` (`id`, `name` UNIQUE, `is_active`, `corpus_fingerprint` `VARCHAR(64)` SHA-256(b""), timestamps; no `institution_code`), backfill one row per distinct existing `regulations.institution`, populate `regulations.institution_id` (`NOT NULL`), verify zero NULLs, and drop legacy `regulations.institution` string column (downgrade restores `regulations.institution` first).
+    - Create `study_programs` (`institution_id` FK `RESTRICT`, `program_code` unique within institution, `(id, institution_id)` candidate key, `corpus_fingerprint` `VARCHAR(64)` SHA-256(b"")).
+    - Extend `regulations` (`applicability_scope`, `visibility`, `(id, institution_id, applicability_scope)` candidate key; zero `corpus_fingerprint` column on `regulations`).
+    - Create `program_regulation_applicability` (same-institution + scope composite FKs, `CHECK (regulation_applicability_scope IN ('program_specific', 'shared'))`, partial unique index `uq_pra_single_program_specific`).
+    - Create `users` (`issuer`, `external_subject`, unique `(issuer, external_subject)`, `global_role` nullable `'platform_admin'` only, no email/display name), `user_program_memberships` (`role`, `status`, `granted_by_user_id` `SET NULL`, `granted_at`, `expires_at > granted_at`, unique `(user_id, study_program_id)`), `security_audit_logs` (with human vs. non-human actor CHECK and audit indexes), and nullable `query_logs.study_program_id`.
+- **Acceptance Criteria:** Upgrade/downgrade verified on live PostgreSQL 15 preserving historical rows; live SQL tests verify cross-institution rejection, `institution_wide` zero-link enforcement, `uq_pra_single_program_specific`, unique constraints, and pure-Python domain unit coverage.
 
 ### Stage 1D-B — Program / Applicability Repositories and Services
 - **Dependencies:** Stage 1D-A schema & domain models.
 - **Scope:**
-  - Repositories (`StudyProgramRepository`, `ProgramApplicabilityRepository`) and `ProgramAdminService` enforcing cardinality invariants (`program_specific == 1`, `shared >= 2` before publishing/activation, `institution_wide == 0`).
-  - Atomic in-transaction updates to `corpus_fingerprint` whenever applicability links, regulation versions, or `SourceDocument` Transaction C commits occur.
-- **Acceptance Criteria:** Integration tests onboard `MPMD`, `MBS`, and an arbitrary 3rd program purely via service calls with zero code edits; inconsistent scope/cardinality combinations raise explicit validation errors; `corpus_fingerprint` updates commit atomically with corpus/link mutations.
+  - Repositories (`InstitutionRepository`, `StudyProgramRepository`, `ProgramApplicabilityRepository`) and `ProgramAdminService` serializing applicability/publication updates by locking the parent `regulations` row (`FOR UPDATE`) inside the transaction, enforcing `shared >= 2` / `program_specific == 1` at activation/publication.
+  - Atomic in-transaction updates to affected `study_programs.corpus_fingerprint` (`program_specific`/`shared`) or `institutions.corpus_fingerprint` (`institution_wide`) on applicability, version activation, or Transaction C commits (post-commit Redis invalidation remains async best-effort).
+- **Acceptance Criteria:** Integration tests onboard `MPMD`, `MBS`, and an arbitrary 3rd program purely via service calls with zero code edits; cross-institution links and invalid cardinalities fail cleanly; concurrent applicability updates serialize safely.
 
 ### Stage 1D-C — Authentication and Authorization
 - **Dependencies:** Stage 1D-A & Stage 1D-B.
 - **Scope:**
   - `IdentityProvider` protocol (`OIDCJWKSIdentityProvider` + non-prod `DevTokenIdentityProvider` blocked in production), strict `exp`/`nbf`/`iss`/`aud` validation, and login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`; `visibility == 'public'` alone never unlocks anonymous access).
-  - `AuthorizationPolicy` (`Student`, `Faculty / Lecturer`, `Program Coordinator`, `Platform Administrator`) + multi-program `UserProgramMembership` checks.
-  - Strict separation of PostgreSQL roles (`studyreg_app`) vs. restricted `worker_service` credentials vs. human users vs. narrowed break-glass `ADMIN_API_TOKEN`.
+  - `AuthorizationPolicy` (`platform_admin` global role + `user_program_memberships` roles `student`, `faculty`, `program_coordinator`).
+  - Strict separation of PostgreSQL connection role (`studyreg_app`) vs. restricted `worker_service` credentials vs. human users vs. narrowed break-glass `ADMIN_API_TOKEN`.
 - **Acceptance Criteria:** Contract & unit tests verify all 4 roles, multi-program isolation (MPMD coordinator blocked from MBS/`institution_wide`), `401` on unauthenticated default requests, `worker_service` rejection on human admin actions, and `503`/`401` fail-closed auth misconfigurations.
 
 ### Stage 1D-D — Audit Logging and Protected APIs
 - **Dependencies:** Stage 1D-B & Stage 1D-C.
 - **Scope:**
-  - `SecurityAuditRepository` & `SecurityAuditService` writing PII-scrubbed append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`.
-  - Protected routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/programs*`, `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `Platform Administrator` / assigned `Program Coordinator` principals (keeping `ADMIN_API_TOKEN` strictly break-glass).
-- **Acceptance Criteria:** End-to-end PostgreSQL FastAPI tests verify RBAC enforcement across all endpoints, unauthenticated `401` default, zero raw PII/secrets in `security_audit_logs`, and full audit trail capture for uploads, program edits, and membership grants.
+  - `SecurityAuditRepository` & `SecurityAuditService` writing append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`.
+  - Protected routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `platform_admin` / assigned `program_coordinator` principals (keeping `ADMIN_API_TOKEN` strictly break-glass).
+- **Acceptance Criteria:** End-to-end PostgreSQL FastAPI tests verify RBAC enforcement across all endpoints, unauthenticated `401` default, zero tokens/secrets/unnecessary PII in `security_audit_logs`, and full audit trail capture for uploads, program edits, and membership grants.
 
 ---
 

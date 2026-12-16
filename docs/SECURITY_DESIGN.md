@@ -25,7 +25,7 @@ StudyReg AI strictly separates **Authentication** (*who is calling?*) from **Aut
 
 ## 2. User Roles & Program-Level Access Matrix
 
-Authorization resolves from `users` (`global_role`) + `user_program_memberships` (per-`study_program_id` `program_role`, supporting users enrolled or employed in **multiple programs simultaneously**):
+Authorization resolves from `users` (`global_role`, nullable — `'platform_admin'` only) + `user_program_memberships` (`role`: `'student' | 'faculty' | 'program_coordinator'`, `status`: `'active' | 'suspended' | 'revoked'`, `expires_at` per `(user_id, study_program_id)`), supporting users enrolled or employed in **multiple programs simultaneously** while keeping `platform_admin` strictly global:
 
 | Capability / Action | Public Guest *(Optional Config)* | `Student` | `Faculty / Lecturer` | `Program Coordinator` *(Assigned Programs)* | `Platform Administrator` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -44,23 +44,23 @@ Authorization resolves from `users` (`global_role`) + `user_program_memberships`
 
 ## 3. Preventing Cross-Program Leakage & Cache Poisoning
 
-- **SQL Pre-Filtering (`RetrieverProvider`):** Retrieval joins `chunks → source_documents → regulation_versions → regulations` and enforces `program_regulation_applicability` (`program_specific` + linked `shared`) or `institution_wide` (`r.institution == program.institution`) **plus** `r.visibility IN caller_permitted_visibilities`. Unrelated programs never enter vector or FTS candidate sets.
-- **Scoped RedisVL Cache Keys (`SemanticCacheProvider`):** Every lookup/store binds exact pre-filters for `(program_id, effective_scope_hash, permission_scope_hash, language, corpus_fingerprint, embedding_model, llm_model, prompt_version)`.
+- **SQL Pre-Filtering (`RetrieverProvider`):** Retrieval joins `chunks → source_documents → regulation_versions → regulations` and enforces `program_regulation_applicability` (`program_specific` + linked `shared`, constrained to the same `institution_id`) or `institution_wide` (`r.institution_id == program.institution_id`) **plus** `r.visibility IN caller_permitted_visibilities`. Unrelated programs or other institutions never enter vector or FTS candidate sets.
+- **Scoped RedisVL Cache Keys (`SemanticCacheProvider`):** Every lookup/store binds exact pre-filters for `(program_id, effective_scope_hash, permission_scope_hash, language, corpus_fingerprint, embedding_model, llm_model, prompt_version)` where `corpus_fingerprint` combines `sha256(f"program:{study_program.corpus_fingerprint}|institution:{institution.corpus_fingerprint}")`.
   - A `Student` and `Faculty` querying different visibility scopes receive distinct `permission_scope_hash` partitions.
   - A cache hit returns citation IDs whose document/program visibility is re-verified against the caller's principal before returning.
   - Personalized/PII queries, multi-turn history requests, `admin_only`/draft documents, and failed citation verifications are **never cached** (`is_cacheable = False`).
-- **Instant Version Invalidation (No Cross-System 2PC):** Document commits (Transaction C), version activations, and applicability updates advance `StudyProgram.corpus_fingerprint` **inside the same ACID PostgreSQL transaction**. Because every cache lookup includes the committed fingerprint, old cache entries immediately become unreachable (`O(1)`); active Redis deletion executes asynchronously as best-effort cleanup, and Redis outage falls back cleanly to PostgreSQL RAG.
+- **Instant Version Invalidation (No Cross-System 2PC):** Document commits (Transaction C), version activations, and applicability updates update affected `study_programs.corpus_fingerprint` (`program_specific`/`shared`) or `institutions.corpus_fingerprint` (`institution_wide`) **inside the same ACID PostgreSQL transaction**. Because every cache lookup includes the effective committed fingerprint, old cache entries immediately become unreachable (`O(1)`); active Redis deletion executes asynchronously as best-effort cleanup, and Redis outage falls back cleanly to PostgreSQL RAG.
 
 ---
 
 ## 4. Security Audit Logging (`security_audit_logs`)
 
-Persist append-only, PII-scrubbed audit records (`ON DELETE RESTRICT`) for:
+Persist append-only audit records (`id`, `occurred_at`, `actor_type`, `actor_user_id` FK `RESTRICT`, `actor_identifier`, `action`, `resource_type`, `resource_id`, `institution_id` FK `RESTRICT`, `study_program_id` FK `RESTRICT`, `outcome` `'succeeded' | 'denied' | 'failed'`, `request_id`, `metadata` JSONB) enforcing via DB `CHECK` constraint that `human_user` requires `actor_user_id IS NOT NULL AND actor_identifier IS NULL` while `worker_service`, `reconciler_job`, and `break_glass_token` require `actor_user_id IS NULL AND actor_identifier IS NOT NULL`:
 - Authentication rejections (sampled/rate-limited against log flooding) and break-glass token invocations.
-- User role updates and `UserProgramMembership` grants/revocations/expiries.
-- `StudyProgram` creation/archival and `ProgramRegulationApplicability` links.
-- PDF upload, version creation/activation, flow B re-ingestion, document archive/deletion attempts, and reconciliation runs.
-- Never log JWTs, `ADMIN_API_TOKEN`, DB URLs, passwords, or raw student PII in `sanitized_details`.
+- `UserProgramMembership` role/status grants, suspensions, revocations, and expiries (historical log of changes while `user_program_memberships` stores current state).
+- `Institution` and `StudyProgram` creation/archival and `ProgramRegulationApplicability` links.
+- PDF upload, version creation/activation, Flow B re-ingestion, document archive/deletion attempts, and reconciliation runs.
+- Never store bearer tokens, credentials, raw secrets, or unnecessary PII inside `actor_identifier` or `metadata`.
 
 ---
 
