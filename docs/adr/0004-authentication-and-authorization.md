@@ -1,6 +1,6 @@
 # ADR-0004: Authentication, Role-Based Authorization, and Program Access Control
 
-- **Status:** Accepted (Phase 1C Revision)
+- **Status:** Accepted (Phase 1D-D Cutover Complete)
 - **Date:** 2026-12-16
 - **Related Deliverables:** [SECURITY_DESIGN.md](../SECURITY_DESIGN.md), [API_DESIGN.md](../API_DESIGN.md), [REQUIREMENTS.md](../REQUIREMENTS.md)
 
@@ -31,12 +31,12 @@ Separate **Authentication (`IdentityProvider`)**, **Authorization (`Authorizatio
 3. **Strict Separation of Human Identity, Worker Service Identity, DB Roles, and `ADMIN_API_TOKEN`:**
    - **PostgreSQL Database Roles (`studyreg_app`, `studyreg_migrator`):** Connection-layer SQL transport roles only—**never** used as an application worker or user authentication identity.
    - **Worker Service Identity (`WorkerServicePrincipal`, `actor_type="worker_service"`):** Authenticated via `OIDCWorkerIdentityProvider` against dedicated `WORKER_OIDC_AUDIENCE`, `WORKER_ALLOWED_CLIENT_IDS` (`client_id`/`azp`), and narrow `WORKER_ALLOWED_SCOPES` (abstracted behind `WorkerIdentityProvider` so mTLS can be added later), completely distinct from human users, `ADMIN_API_TOKEN`, DB roles, and lease-fencing `worker_id`. Rejects dev and human tokens cleanly.
-   - **Bootstrap `ADMIN_API_TOKEN`:** Narrowed strictly to emergency break-glass/bootstrap setup (`require_admin`), preserving fail-closed protection on `/api/v1/admin/documents/upload` until Phase 1D-D cutover and never mapped to a `HumanPrincipal`.
+   - **Bootstrap `ADMIN_API_TOKEN`:** Narrowed strictly to dormant emergency break-glass/bootstrap setup (`require_admin`), excluded from `/api/v1/admin/documents/upload` and all ordinary endpoints after Phase 1D-D cutover and never mapped to a `HumanPrincipal`.
 4. **Role & Program-Level Enforcement (`AuthorizationPolicy`):**
    - Evaluates active `HumanPrincipal`, `WorkerServicePrincipal`, and explicit `AnonymousPrincipal` across `platform_admin`, `program_coordinator`, `faculty`, and `student` roles cleanly without DB queries inside policy checks.
    - **Conservative `admin_only` & Deferred Draft Rule:** `admin_only` visibility is restricted exclusively to `Platform Administrator` (never coordinators). Explicit coordinator draft-read permissions are deferred until a dedicated draft lifecycle marker exists.
    - **Coordinator Write Boundaries:** Coordinator write permissions are scoped strictly to assigned `study_program_id`s; `shared` writes require coordinator membership on **all** affected programs; `institution_wide` administration remains strictly `Platform Administrator`-only.
-5. **Security Audit Trail (`security_audit_logs`) — Phase 1D-D Scope:** The `security_audit_logs` schema table exists (Phase 1D-A); audit repository/service persistence, DB-enforced append-only protections/triggers, membership admin endpoints, and `/api/v1/admin/documents/upload` auth cutover belong to **Phase 1D-D**.
+5. **Security Audit Trail (`security_audit_logs`) — Implemented (Phase 1D-D):** Implemented via append-only `SecurityAuditLogRepository` and `SecurityAuditService`, database-enforced runtime role privileges (`SELECT, INSERT` only for `studyreg_app`, with `UPDATE, DELETE, TRUNCATE` revoked from `studyreg_app` and `PUBLIC`), atomic single-transaction membership admin endpoints, protected `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/*` routes, and `/api/v1/admin/documents/upload` OIDC/RBAC cutover.
 
 ---
 
@@ -48,4 +48,4 @@ Separate **Authentication (`IdentityProvider`)**, **Authorization (`Authorizatio
   - *Cons:* Adds `users`, `user_program_memberships`, and `security_audit_logs` schema tables plus JWKS caching/auth middleware complexity.
 - **Timing:**
   - *Immediate (Phase 1C):* Finalize RBAC matrix, login-required default, worker vs. DB role separation, token validation rules, and schema specification.
-  - *Staged Rollout:* **Phase 1D-A** (schema, done), **Phase 1D-B** (program & applicability services, done), **Phase 1D-C** (`AUTH_PROVIDER`, `OIDCJWKSIdentityProvider`, `DevTokenIdentityProvider`, `OIDCWorkerIdentityProvider`, `UserRepository`/`UserProgramMembershipRepository`, `IdentityResolutionService`, `AuthorizationPolicy`, reusable FastAPI auth dependencies, keeping `require_admin` intact — done), and **Phase 1D-D** (`SecurityAuditRepository`/`SecurityAuditService`, DB-enforced append-only audit controls, membership admin APIs, protected endpoints, and `/api/v1/admin/documents/upload` RBAC cutover).
+  - *Staged Rollout:* **Phase 1D-A** (schema, done), **Phase 1D-B** (program & applicability services, done), **Phase 1D-C** (`AUTH_PROVIDER`, `OIDCJWKSIdentityProvider`, `DevTokenIdentityProvider`, `OIDCWorkerIdentityProvider`, `UserRepository`/`UserProgramMembershipRepository`, `IdentityResolutionService`, `AuthorizationPolicy`, reusable FastAPI auth dependencies — done), and **Phase 1D-D** (`SecurityAuditLogRepository`/`SecurityAuditService`, DB-enforced append-only audit privileges, `MembershipAdministrationService`, protected `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/*` endpoints, and `/api/v1/admin/documents/upload` RBAC cutover — done).

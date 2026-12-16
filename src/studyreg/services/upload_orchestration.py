@@ -12,12 +12,28 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from studyreg.db.session import db_session
-from studyreg.models import SUPPORTED_LANGUAGES, DocumentType, UploadIntentStatus
+from studyreg.models import (
+    SUPPORTED_LANGUAGES,
+    ApplicabilityScope,
+    AuditOutcome,
+    DocumentType,
+    MembershipStatus,
+    ProgramMembershipRole,
+    UploadIntentStatus,
+)
 from studyreg.repositories import (
     IngestionJobRepository,
+    ProgramApplicabilityRepository,
+    RegulationRepository,
     RegulationVersionRepository,
     SourceDocumentRepository,
     UploadIntentRepository,
+)
+from studyreg.security import (
+    AuthorizationError,
+    AuthorizationPolicy,
+    CoordinatorAuthorizationError,
+    HumanPrincipal,
 )
 from studyreg.services.document_registration import DocumentRegistrationService
 from studyreg.services.exceptions import (
@@ -30,6 +46,7 @@ from studyreg.services.exceptions import (
     ServiceError,
     UploadOrchestrationError,
 )
+from studyreg.services.security_audit import AuditActorContext, SecurityAuditService
 from studyreg.services.upload_intent_service import UploadIntentLifecycleService
 from studyreg.storage import (
     DEFAULT_MAX_UPLOAD_BYTES,
@@ -64,6 +81,18 @@ class UploadRegistrationResult:
     size_bytes: int
     promotion_status: PromotionStatus
     reconciled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _UploadAuthContext:
+    """Resolved DB scope context for document-upload authorization and auditing."""
+
+    institution_id: uuid.UUID
+    regulation_id: uuid.UUID
+    regulation_version_id: uuid.UUID
+    applicability_scope: ApplicabilityScope
+    linked_program_ids: tuple[uuid.UUID, ...]
+    audit_study_program_id: uuid.UUID | None
 
 
 def normalize_original_filename(
@@ -119,9 +148,13 @@ class UploadOrchestrationService:
         intent_service: UploadIntentLifecycleService | None = None,
         registration_service: DocumentRegistrationService | None = None,
         version_repo: RegulationVersionRepository | None = None,
+        regulation_repo: RegulationRepository | None = None,
+        applicability_repo: ProgramApplicabilityRepository | None = None,
         document_repo: SourceDocumentRepository | None = None,
         job_repo: IngestionJobRepository | None = None,
         intent_repo: UploadIntentRepository | None = None,
+        security_audit_service: SecurityAuditService | None = None,
+        policy: AuthorizationPolicy | None = None,
         lease_duration: timedelta = DEFAULT_UPLOAD_LEASE_DURATION,
     ) -> None:
         if not isinstance(lease_duration, timedelta) or not (
@@ -132,9 +165,13 @@ class UploadOrchestrationService:
         self._storage = storage
         self._session_factory = session_factory
         self._version_repo = version_repo or RegulationVersionRepository()
+        self._regulation_repo = regulation_repo or RegulationRepository()
+        self._applicability_repo = applicability_repo or ProgramApplicabilityRepository()
         self._document_repo = document_repo or SourceDocumentRepository()
         self._job_repo = job_repo or IngestionJobRepository()
         self._intent_repo = intent_repo or UploadIntentRepository()
+        self._security_audit_service = security_audit_service or SecurityAuditService()
+        self._policy = policy or AuthorizationPolicy()
         self._intent_service = intent_service or UploadIntentLifecycleService(
             intent_repo=self._intent_repo,
             version_repo=self._version_repo,
@@ -145,6 +182,7 @@ class UploadOrchestrationService:
             document_repo=self._document_repo,
             job_repo=self._job_repo,
             intent_service=self._intent_service,
+            security_audit_service=self._security_audit_service,
         )
         self._lease_duration = lease_duration
 
@@ -202,6 +240,167 @@ class UploadOrchestrationService:
             self._storage.write_staging_chunk(staging_session, chunk)
         return self._storage.finalize_staging_session(staging_session, require_pdf_header=True)
 
+    def _has_any_upload_capability(self, actor: HumanPrincipal) -> bool:
+        if actor.is_platform_admin:
+            return True
+        now_utc = datetime.now(UTC)
+        return any(
+            grant.role == ProgramMembershipRole.PROGRAM_COORDINATOR
+            and grant.status == MembershipStatus.ACTIVE
+            and (grant.expires_at is None or grant.expires_at > now_utc)
+            for grant in actor.memberships
+        )
+
+    def _inspect_upload_scope(
+        self,
+        session: Session,
+        *,
+        regulation_version_id: uuid.UUID,
+    ) -> _UploadAuthContext | None:
+        version = self._version_repo.get_by_id(session, regulation_version_id)
+        if version is None:
+            return None
+        regulation = self._regulation_repo.get_by_id(session, version.regulation_id)
+        if regulation is None:
+            raise RegistrationIntegrityError(
+                "Regulation for target RegulationVersion was not found.",
+                error_code="REGULATION_NOT_FOUND",
+            )
+        scope = ApplicabilityScope(regulation.applicability_scope)
+        links = self._applicability_repo.list_links_for_regulation(session, regulation.id)
+        linked_program_ids = tuple(link.study_program_id for link in links)
+        audit_program_id = (
+            linked_program_ids[0]
+            if scope == ApplicabilityScope.PROGRAM_SPECIFIC and len(linked_program_ids) == 1
+            else None
+        )
+        return _UploadAuthContext(
+            institution_id=regulation.institution_id,
+            regulation_id=regulation.id,
+            regulation_version_id=regulation_version_id,
+            applicability_scope=scope,
+            linked_program_ids=linked_program_ids,
+            audit_study_program_id=audit_program_id,
+        )
+
+    def _authorize_resolved_scope(
+        self,
+        *,
+        actor: HumanPrincipal,
+        auth_ctx: _UploadAuthContext | None,
+    ) -> _UploadAuthContext:
+        if auth_ctx is None:
+            if not self._has_any_upload_capability(actor):
+                raise CoordinatorAuthorizationError(
+                    "Platform administrator or active program coordinator role is required.",
+                    error_code="COORDINATOR_ROLE_REQUIRED",
+                )
+            raise EntityNotFoundError(
+                "Target RegulationVersion was not found.",
+                error_code="REGULATION_VERSION_NOT_FOUND",
+            )
+
+        if auth_ctx.applicability_scope == ApplicabilityScope.INSTITUTION_WIDE:
+            self._policy.require_institution_wide_write_access(actor)
+        else:
+            self._policy.require_multi_program_write_access(
+                actor,
+                study_program_ids=auth_ctx.linked_program_ids,
+            )
+        return auth_ctx
+
+    def _try_record_outcome_audit(
+        self,
+        *,
+        actor: HumanPrincipal,
+        request_id: str | None,
+        regulation_version_id: uuid.UUID,
+        outcome: AuditOutcome,
+        error_code: str,
+        auth_ctx: _UploadAuthContext | None,
+        document_type: DocumentType,
+        language: str,
+    ) -> None:
+        try:
+            audit_actor = AuditActorContext.from_human_principal(actor, request_id=request_id)
+            meta: dict[str, object] = {
+                "regulation_version_id": regulation_version_id,
+                "document_type": document_type.value,
+                "language": language,
+                "error_code": error_code,
+            }
+            if auth_ctx is not None:
+                meta["regulation_id"] = auth_ctx.regulation_id
+                meta["applicability_scope"] = auth_ctx.applicability_scope.value
+
+            with db_session(self._session_factory) as session:  # type: ignore[arg-type]
+                self._security_audit_service.record_event(
+                    session,
+                    actor=audit_actor,
+                    action="document.uploaded",
+                    resource_type="regulation_version",
+                    resource_id=regulation_version_id,
+                    institution_id=auth_ctx.institution_id if auth_ctx is not None else None,
+                    study_program_id=(
+                        auth_ctx.audit_study_program_id if auth_ctx is not None else None
+                    ),
+                    outcome=outcome,
+                    metadata=meta,
+                )
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "Could not record document upload failure audit event (error=%s).",
+                type(exc).__name__,
+            )
+
+    def _authorize_preflight(
+        self,
+        *,
+        actor: HumanPrincipal,
+        request_id: str | None,
+        regulation_version_id: uuid.UUID,
+        document_type: DocumentType,
+        language: str,
+    ) -> _UploadAuthContext:
+        resolved_ctx: _UploadAuthContext | None = None
+        try:
+            with db_session(self._session_factory) as session:  # type: ignore[arg-type]
+                resolved_ctx = self._inspect_upload_scope(
+                    session,
+                    regulation_version_id=regulation_version_id,
+                )
+                return self._authorize_resolved_scope(actor=actor, auth_ctx=resolved_ctx)
+        except AuthorizationError as exc:
+            self._try_record_outcome_audit(
+                actor=actor,
+                request_id=request_id,
+                regulation_version_id=regulation_version_id,
+                outcome=AuditOutcome.DENIED,
+                error_code=exc.error_code,
+                auth_ctx=resolved_ctx,
+                document_type=document_type,
+                language=language,
+            )
+            raise
+        except ServiceError as exc:
+            self._try_record_outcome_audit(
+                actor=actor,
+                request_id=request_id,
+                regulation_version_id=regulation_version_id,
+                outcome=AuditOutcome.FAILED,
+                error_code=exc.error_code,
+                auth_ctx=resolved_ctx,
+                document_type=document_type,
+                language=language,
+            )
+            raise
+        except SQLAlchemyError as exc:
+            raise UploadOrchestrationError(
+                "Authorization lookup failed due to a database error.",
+                error_code="AUTHORIZATION_DB_ERROR",
+            ) from exc
+
     def _commit_durable_intent(
         self,
         *,
@@ -211,15 +410,26 @@ class UploadOrchestrationService:
         storage_key: str,
         expected_sha256: str,
         worker_id: str,
-    ) -> None:
+        actor: HumanPrincipal | None = None,
+    ) -> _UploadAuthContext | None:
         try:
             with db_session(self._session_factory) as session:  # type: ignore[arg-type]
-                version = self._version_repo.get_by_id(session, regulation_version_id)
-                if version is None:
-                    raise EntityNotFoundError(
-                        f"RegulationVersion {regulation_version_id} was not found.",
-                        error_code="REGULATION_VERSION_NOT_FOUND",
+                auth_ctx: _UploadAuthContext | None = None
+                if actor is not None:
+                    auth_ctx = self._authorize_resolved_scope(
+                        actor=actor,
+                        auth_ctx=self._inspect_upload_scope(
+                            session,
+                            regulation_version_id=regulation_version_id,
+                        ),
                     )
+                else:
+                    version = self._version_repo.get_by_id(session, regulation_version_id)
+                    if version is None:
+                        raise EntityNotFoundError(
+                            f"RegulationVersion {regulation_version_id} was not found.",
+                            error_code="REGULATION_VERSION_NOT_FOUND",
+                        )
 
                 existing_doc = self._document_repo.get_by_version_and_checksum(
                     session,
@@ -244,7 +454,8 @@ class UploadOrchestrationService:
                     lease_expires_at=lease_expires_at,
                 )
                 session.commit()
-        except ServiceError:
+                return auth_ctx
+        except (AuthorizationError, ServiceError):
             raise
         except SQLAlchemyError as exc:
             raise UploadOrchestrationError(
@@ -365,8 +576,10 @@ class UploadOrchestrationService:
         original_filename: str,
         chunks: Iterable[bytes],
         max_bytes: int | None = None,
+        actor: HumanPrincipal | None = None,
+        request_id: str | None = None,
     ) -> UploadRegistrationResult:
-        """Stream, validate, commit durable intent, promote, verify, and run Transaction A."""
+        """Stream, validate, authorize, commit intent, promote, verify, and run Transaction A."""
         if not isinstance(regulation_version_id, uuid.UUID):
             raise RegistrationIntegrityError("regulation_version_id must be a UUID.")
         if not isinstance(language, str) or language.strip().lower() not in SUPPORTED_LANGUAGES:
@@ -389,6 +602,17 @@ class UploadOrchestrationService:
 
         effective_max_bytes = self._resolve_max_bytes(max_bytes)
 
+        auth_ctx: _UploadAuthContext | None = None
+        if actor is not None:
+            # 0. Short read-only preflight authorization BEFORE streaming bytes or allocating files.
+            auth_ctx = self._authorize_preflight(
+                actor=actor,
+                request_id=request_id,
+                regulation_version_id=regulation_version_id,
+                document_type=normalized_doc_type,
+                language=normalized_language,
+            )
+
         upload_id = uuid.uuid4()
         source_document_id = upload_id
         worker_id = f"upload-{upload_id}"
@@ -406,15 +630,18 @@ class UploadOrchestrationService:
             # 1. Stream & validate payload in staging (zero open DB transactions).
             staged_meta = self._stage_and_finalize(staging_session, chunks=chunks)
 
-            # 2. Duplicate pre-check + durable UploadIntent short DB transaction.
-            self._commit_durable_intent(
+            # 2. Re-check scope/auth + duplicate pre-check + durable UploadIntent short DB tx.
+            refreshed_ctx = self._commit_durable_intent(
                 upload_id=upload_id,
                 source_document_id=source_document_id,
                 regulation_version_id=regulation_version_id,
                 storage_key=storage_key,
                 expected_sha256=staged_meta.sha256,
                 worker_id=worker_id,
+                actor=actor,
             )
+            if refreshed_ctx is not None:
+                auth_ctx = refreshed_ctx
             durable_intent_committed = True
 
             # 3. Promote to permanent storage & verify SHA-256 (zero open DB transactions).
@@ -449,10 +676,23 @@ class UploadOrchestrationService:
                     error_code="PERMANENT_VERIFICATION_FAILED",
                 )
 
-            # 4. Transaction A atomic DB registration (no filesystem I/O inside transaction).
+            # 4. Transaction A atomic DB registration + audit log (zero filesystem I/O inside tx).
             commit_attempted = False
             try:
                 with db_session(self._session_factory) as session:  # type: ignore[arg-type]
+                    audit_actor_ctx: AuditActorContext | None = None
+                    if actor is not None:
+                        auth_ctx = self._authorize_resolved_scope(
+                            actor=actor,
+                            auth_ctx=self._inspect_upload_scope(
+                                session,
+                                regulation_version_id=regulation_version_id,
+                            ),
+                        )
+                        audit_actor_ctx = AuditActorContext.from_human_principal(
+                            actor,
+                            request_id=request_id,
+                        )
                     tx_a = self._registration_service.register_uploaded_document(
                         session,
                         upload_id=upload_id,
@@ -463,6 +703,20 @@ class UploadOrchestrationService:
                         original_filename=display_filename,
                         storage_key=storage_key,
                         sha256_checksum=staged_meta.sha256,
+                        audit_actor=audit_actor_ctx,
+                        audit_institution_id=(
+                            auth_ctx.institution_id if auth_ctx is not None else None
+                        ),
+                        audit_study_program_id=(
+                            auth_ctx.audit_study_program_id if auth_ctx is not None else None
+                        ),
+                        audit_regulation_id=(
+                            auth_ctx.regulation_id if auth_ctx is not None else None
+                        ),
+                        audit_applicability_scope=(
+                            auth_ctx.applicability_scope.value if auth_ctx is not None else None
+                        ),
+                        audit_size_bytes=staged_meta.size_bytes,
                     )
                     commit_attempted = True
                     session.commit()
@@ -497,7 +751,7 @@ class UploadOrchestrationService:
         except AmbiguousRegistrationError:
             self._safe_cleanup_staging_payload(staging_session, upload_id=upload_id)
             raise
-        except (ServiceError, StorageError) as exc:
+        except (AuthorizationError, ServiceError, StorageError) as exc:
             if durable_intent_committed:
                 if promotion_result is None:
                     # Promotion failed before creating target -> safe to mark failed if leased.
@@ -513,6 +767,21 @@ class UploadOrchestrationService:
                         # Existing permanent target differs; never mark for cleanup.
                         self._try_mark_intent_failed(upload_id=upload_id, worker_id=worker_id)
             self._safe_cleanup_staging_payload(staging_session, upload_id=upload_id)
+            if actor is not None:
+                self._try_record_outcome_audit(
+                    actor=actor,
+                    request_id=request_id,
+                    regulation_version_id=regulation_version_id,
+                    outcome=(
+                        AuditOutcome.DENIED
+                        if isinstance(exc, AuthorizationError)
+                        else AuditOutcome.FAILED
+                    ),
+                    error_code=getattr(exc, "error_code", type(exc).__name__),
+                    auth_ctx=auth_ctx,
+                    document_type=normalized_doc_type,
+                    language=normalized_language,
+                )
             raise
         except SQLAlchemyError as exc:
             if durable_intent_committed and promoted_created_new:
@@ -520,6 +789,17 @@ class UploadOrchestrationService:
             elif durable_intent_committed and promotion_result is None:
                 self._try_mark_intent_failed(upload_id=upload_id, worker_id=worker_id)
             self._safe_cleanup_staging_payload(staging_session, upload_id=upload_id)
+            if actor is not None:
+                self._try_record_outcome_audit(
+                    actor=actor,
+                    request_id=request_id,
+                    regulation_version_id=regulation_version_id,
+                    outcome=AuditOutcome.FAILED,
+                    error_code="REGISTRATION_DB_ERROR",
+                    auth_ctx=auth_ctx,
+                    document_type=normalized_doc_type,
+                    language=normalized_language,
+                )
             raise UploadOrchestrationError(
                 "Upload registration failed due to a database error.",
                 error_code="REGISTRATION_DB_ERROR",

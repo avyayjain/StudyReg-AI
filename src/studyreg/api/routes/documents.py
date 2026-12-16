@@ -1,75 +1,64 @@
-"""Protected administrative document upload endpoints."""
+"""Protected PDF document upload endpoint delegating to UploadOrchestrationService."""
 
 from __future__ import annotations
 
-import logging
 import uuid
 from collections.abc import Iterator
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import JSONResponse
 
-from studyreg.api.dependencies import get_upload_orchestration_service, require_admin
-from studyreg.schemas.documents import DocumentUploadResponse
+from studyreg.api.dependencies import (
+    extract_request_id,
+    get_current_human_principal,
+    get_upload_orchestration_service,
+)
+from studyreg.models import DocumentType
+from studyreg.schemas import DocumentUploadResponse
+from studyreg.security import AuthorizationError, HumanPrincipal
 from studyreg.services import (
     AmbiguousRegistrationError,
     DuplicateRegistrationError,
     EntityNotFoundError,
-    InvalidStateTransitionError,
-    LeaseOwnershipError,
     RegistrationIntegrityError,
     ServiceError,
     UploadOrchestrationError,
     UploadOrchestrationService,
 )
-from studyreg.storage import (
-    InvalidUploadError,
-    StorageConfigurationError,
-    StorageError,
-    StorageIOError,
-    UploadLockError,
-    UploadSizeLimitError,
-)
+from studyreg.storage import InvalidUploadError, StorageError, StorageIOError, UploadSizeLimitError
 
-logger = logging.getLogger("studyreg.api.routes.documents")
-
-UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KiB incremental reads from the uploaded stream
+UPLOAD_CHUNK_SIZE = 64 * 1024
 
 router = APIRouter(
     prefix="/api/v1/admin/documents",
-    tags=["admin-documents"],
+    tags=["documents"],
 )
 
 
-def _iter_upload_chunks(
-    upload_file: UploadFile,
-    *,
-    chunk_size: int = UPLOAD_CHUNK_SIZE,
-) -> Iterator[bytes]:
-    """Yield fixed-size chunks lazily from UploadFile without loading whole payload."""
+def _iter_upload_chunks(upload_file: UploadFile) -> Iterator[bytes]:
+    """Yield fixed-size binary chunks lazily from the streamed upload file."""
     while True:
-        chunk = upload_file.file.read(chunk_size)
+        chunk = upload_file.file.read(UPLOAD_CHUNK_SIZE)
         if not chunk:
             break
         yield chunk
 
 
-def _safe_close_upload(upload_file: UploadFile) -> None:
-    """Close the underlying spooled file stream reliably without masking handler errors."""
-    try:
-        upload_file.file.close()
-    except Exception as exc:
-        logger.warning("Failed to close uploaded file stream (%s).", type(exc).__name__)
-
-
-def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONResponse:
-    """Translate known service/storage errors to fixed, non-leaky HTTP JSON responses."""
+def map_upload_error_to_response(
+    exc: AuthorizationError | ServiceError | StorageError,
+) -> JSONResponse:
+    """Translate upload authorization, service, and storage exceptions safely."""
+    if isinstance(exc, AuthorizationError):
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"detail": "Forbidden.", "error_code": exc.error_code},
+        )
     if isinstance(exc, EntityNotFoundError):
         return JSONResponse(
             status_code=status.HTTP_404_NOT_FOUND,
             content={
-                "detail": "Regulation version not found.",
+                "detail": "Target regulation version was not found.",
                 "error_code": "REGULATION_VERSION_NOT_FOUND",
             },
         )
@@ -77,10 +66,7 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
             content={
-                "detail": (
-                    "A document with this SHA-256 checksum already exists for the "
-                    "specified regulation version."
-                ),
+                "detail": "Document already exists for this regulation version.",
                 "error_code": "DUPLICATE_DOCUMENT",
             },
         )
@@ -88,7 +74,7 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
         return JSONResponse(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             content={
-                "detail": "Uploaded file exceeds the configured maximum allowed size.",
+                "detail": "Uploaded PDF exceeds the maximum allowed upload size.",
                 "error_code": "UPLOAD_SIZE_LIMIT_EXCEEDED",
             },
         )
@@ -96,18 +82,15 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
         return JSONResponse(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             content={
-                "detail": "Uploaded file is not a valid PDF document.",
+                "detail": "Uploaded payload is not a valid PDF document.",
                 "error_code": "UNSUPPORTED_MEDIA_TYPE",
             },
         )
-    if (
-        isinstance(exc, RegistrationIntegrityError)
-        and exc.error_code == "INVALID_ORIGINAL_FILENAME"
-    ):
+    if isinstance(exc, RegistrationIntegrityError):
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
-                "detail": "Invalid upload metadata.",
+                "detail": "Invalid document upload metadata.",
                 "error_code": "INVALID_UPLOAD_METADATA",
             },
         )
@@ -115,24 +98,11 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
-                "detail": (
-                    "Document registration outcome could not be confirmed safely. "
-                    "Please verify status before retrying."
-                ),
+                "detail": "Document upload registration outcome is pending reconciliation.",
                 "error_code": "AMBIGUOUS_COMMIT_OUTCOME",
             },
         )
-    if isinstance(
-        exc,
-        (
-            UploadOrchestrationError,
-            LeaseOwnershipError,
-            InvalidStateTransitionError,
-            StorageIOError,
-            UploadLockError,
-            StorageConfigurationError,
-        ),
-    ):
+    if isinstance(exc, (UploadOrchestrationError, StorageIOError)):
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
@@ -143,7 +113,7 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
-            "detail": "Document upload failed due to an internal processing error.",
+            "detail": "Document upload failed.",
             "error_code": "DOCUMENT_UPLOAD_FAILED",
         },
     )
@@ -153,44 +123,35 @@ def map_upload_error_to_response(exc: ServiceError | StorageError) -> JSONRespon
     "/upload",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_admin)],
-    summary="Upload and register an official regulation PDF",
+    summary="Upload and register an official regulation PDF document",
 )
 def upload_document(
-    file: Annotated[UploadFile, File(...)],
-    regulation_version_id: Annotated[uuid.UUID, Form(...)],
-    language: Annotated[Literal["de", "en"], Form(...)],
-    document_type: Annotated[
-        Literal["original", "translation", "appendix", "supplementary"],
-        Form(...),
-    ],
+    request: Request,
+    file: Annotated[UploadFile, File(description="Official regulation PDF document.")],
+    regulation_version_id: Annotated[uuid.UUID, Form()],
+    language: Annotated[Literal["de", "en"], Form()],
+    document_type: Annotated[DocumentType, Form()],
     orchestration_service: Annotated[
-        UploadOrchestrationService,
-        Depends(get_upload_orchestration_service),
+        UploadOrchestrationService, Depends(get_upload_orchestration_service)
     ],
+    principal: Annotated[HumanPrincipal, Depends(get_current_human_principal)],
 ) -> DocumentUploadResponse | JSONResponse:
-    """Accept an authenticated PDF upload, stream to orchestration, and return 202 Accepted."""
+    """Authenticate human uploader, stream PDF to orchestration, and return 202 metadata."""
+    request_id = extract_request_id(request)
     try:
         result = orchestration_service.upload_and_register(
             regulation_version_id=regulation_version_id,
             language=language,
             document_type=document_type,
-            original_filename=file.filename or "",
+            original_filename=file.filename or "upload.pdf",
             chunks=_iter_upload_chunks(file),
+            actor=principal,
+            request_id=request_id,
         )
-        if result.ingestion_job_id is None:
-            raise AmbiguousRegistrationError(
-                "Registered document is missing an associated ingestion job.",
-            )
-    except (ServiceError, StorageError) as exc:
-        logger.warning(
-            "Admin document upload failed (exc_type=%s, error_code=%s).",
-            type(exc).__name__,
-            exc.error_code,
-        )
+    except (AuthorizationError, ServiceError, StorageError) as exc:
         return map_upload_error_to_response(exc)
     finally:
-        _safe_close_upload(file)
+        file.file.close()
 
     return DocumentUploadResponse(
         document_id=result.source_document_id,

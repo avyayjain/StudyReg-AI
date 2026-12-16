@@ -15,6 +15,7 @@ from studyreg.repositories.institution import InstitutionRepository
 from studyreg.repositories.program_applicability import ProgramApplicabilityRepository
 from studyreg.repositories.regulation import RegulationRepository
 from studyreg.repositories.regulation_version import RegulationVersionRepository
+from studyreg.repositories.security_audit_log import SecurityAuditLogRepository
 from studyreg.repositories.source_document import SourceDocumentRepository
 from studyreg.repositories.study_program import StudyProgramRepository
 from studyreg.repositories.upload_intent import UploadIntentRepository
@@ -33,6 +34,7 @@ __all__ = [
     "RegulationRepository",
     "RegulationVersionRepository",
     "RepositoryError",
+    "SecurityAuditLogRepository",
     "SourceDocumentRepository",
     "StudyProgramRepository",
     "UploadIntentRepository",

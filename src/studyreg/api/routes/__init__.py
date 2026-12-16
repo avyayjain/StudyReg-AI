@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from studyreg.api.routes.admin import router as admin_router
 from studyreg.api.routes.documents import router as documents_router
 from studyreg.api.routes.health import router as health_router
+from studyreg.api.routes.me import router as me_router
+from studyreg.api.routes.programs import router as programs_router
 
-__all__ = ["documents_router", "health_router"]
+__all__ = [
+    "admin_router",
+    "documents_router",
+    "health_router",
+    "me_router",
+    "programs_router",
+]

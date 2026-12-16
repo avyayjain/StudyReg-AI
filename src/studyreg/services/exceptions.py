@@ -199,3 +199,63 @@ class AmbiguousRegistrationError(UploadOrchestrationError):
         error_code: str = "AMBIGUOUS_COMMIT_OUTCOME",
     ) -> None:
         super().__init__(message, error_code=error_code)
+
+
+class AuditLoggingError(ServiceError):
+    """Raised when security audit entry validation or persistence fails."""
+
+    def __init__(
+        self,
+        message: str = "Security audit log operation failed.",
+        *,
+        error_code: str = "AUDIT_LOGGING_ERROR",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
+
+
+class MembershipValidationError(ServiceError):
+    """Raised when membership administration inputs violate domain rules."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "MEMBERSHIP_VALIDATION_ERROR",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
+
+
+class MembershipNotFoundError(EntityNotFoundError):
+    """Raised when a target user, study program, or membership does not exist."""
+
+    def __init__(
+        self,
+        message: str = "Program membership was not found.",
+        *,
+        error_code: str = "MEMBERSHIP_NOT_FOUND",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
+
+
+class DuplicateMembershipError(ServiceError):
+    """Raised when creating a duplicate `(user_id, study_program_id)` membership."""
+
+    def __init__(
+        self,
+        message: str = "User already has a membership for this study program.",
+        *,
+        error_code: str = "DUPLICATE_MEMBERSHIP",
+    ) -> None:
+        super().__init__(message, error_code=error_code)
+
+
+class InvalidMembershipTransitionError(InvalidStateTransitionError):
+    """Raised when a membership lifecycle state transition is invalid."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "INVALID_MEMBERSHIP_TRANSITION",
+    ) -> None:
+        super().__init__(message, error_code=error_code)

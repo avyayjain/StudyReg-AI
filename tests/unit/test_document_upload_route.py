@@ -6,6 +6,7 @@ import importlib
 import io
 import uuid
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +15,16 @@ from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
 
 from studyreg.api import main as api_main
-from studyreg.api.dependencies import get_document_storage, get_upload_orchestration_service
+from studyreg.api.dependencies import (
+    get_current_human_principal,
+    get_document_storage,
+    get_upload_orchestration_service,
+)
 from studyreg.api.routes.documents import UPLOAD_CHUNK_SIZE, upload_document
 from studyreg.config import Settings
 from studyreg.db import dispose_engine, get_engine
+from studyreg.models import GlobalRole
+from studyreg.security import CoordinatorAuthorizationError, HumanPrincipal
 from studyreg.services import (
     AmbiguousRegistrationError,
     DuplicateRegistrationError,
@@ -38,7 +45,20 @@ from studyreg.storage import (
 pytestmark = pytest.mark.unit
 
 TEST_ADMIN_TOKEN = "unit-route-admin-secret-token"
+DEV_TEST_SECRET = "dev-upload-route-unit-test-secret-01"
 VALID_SHA256 = "a" * 64
+
+
+def _admin_principal() -> HumanPrincipal:
+    return HumanPrincipal(
+        user_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        issuer="https://dev.studyreg.local",
+        external_subject="unit-admin-1",
+        global_role=GlobalRole.PLATFORM_ADMIN,
+        is_active=True,
+        memberships=(),
+        token_expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
 
 
 def _make_settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -57,6 +77,8 @@ def _make_settings(tmp_path: Path, **overrides: object) -> Settings:
         "MIGRATION_USER": "studyreg_migrator",
         "MIGRATION_PASS": "MigrationSecretForApi#88",
         "ADMIN_API_TOKEN": TEST_ADMIN_TOKEN,
+        "AUTH_PROVIDER": "dev",
+        "DEV_AUTH_SECRET": DEV_TEST_SECRET,
         "DATA_DIR": tmp_path / "data",
         "DOCUMENT_STORAGE_DIR": tmp_path / "data" / "documents",
         "TEMP_STORAGE_DIR": tmp_path / "data" / "temp",
@@ -73,6 +95,9 @@ def _build_test_app(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     service: Any,
+    *,
+    override_principal: HumanPrincipal | None = None,
+    with_principal_override: bool = True,
     **settings_overrides: object,
 ) -> FastAPI:
     class _DummyEngine:
@@ -84,6 +109,9 @@ def _build_test_app(
 
     app = api_main.create_app(_make_settings(tmp_path, **settings_overrides))
     app.dependency_overrides[get_upload_orchestration_service] = lambda: service
+    if with_principal_override:
+        principal = override_principal or _admin_principal()
+        app.dependency_overrides[get_current_human_principal] = lambda: principal
     return app
 
 
@@ -183,7 +211,8 @@ def test_valid_upload_returns_202_delegates_and_hides_internal_fields(
                 promotion_status=PromotionStatus.PROMOTED,
             )
 
-    app = _build_test_app(monkeypatch, tmp_path, _StubService())
+    principal = _admin_principal()
+    app = _build_test_app(monkeypatch, tmp_path, _StubService(), override_principal=principal)
     pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
 
     with TestClient(app) as client:
@@ -215,9 +244,42 @@ def test_valid_upload_returns_202_delegates_and_hides_internal_fields(
         "language": "de",
         "document_type": "original",
         "original_filename": "../evil/path/studienordnung.pdf",
+        "actor": principal,
+        "request_id": None,
     }
     for forbidden in ("storage_key", str(upload_id), "worker", "lease", str(tmp_path)):
         assert forbidden not in resp.text
+
+
+def test_upload_endpoint_rejects_bootstrap_admin_token_with_401(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Shared bootstrap ADMIN_API_TOKEN must never authenticate POST /admin/documents/upload."""
+
+    class _NeverCalledService:
+        def upload_and_register(self, **kwargs: Any) -> UploadRegistrationResult:
+            raise AssertionError("Upload service must not run for ADMIN_API_TOKEN")
+
+    app = _build_test_app(
+        monkeypatch,
+        tmp_path,
+        _NeverCalledService(),
+        with_principal_override=False,
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/admin/documents/upload",
+            headers=_auth_headers(TEST_ADMIN_TOKEN),
+            files={"file": ("doc.pdf", b"%PDF-1.4\n%%EOF\n", "application/pdf")},
+            data={
+                "regulation_version_id": str(uuid.uuid4()),
+                "language": "de",
+                "document_type": "original",
+            },
+        )
+    assert resp.status_code == 401
+    assert resp.headers.get("www-authenticate") == "Bearer"
 
 
 def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> None:
@@ -226,12 +288,16 @@ def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> No
     doc_id = uuid.uuid4()
     job_id = uuid.uuid4()
     large_pdf = b"%PDF-1.4\n" + (b"X" * (UPLOAD_CHUNK_SIZE * 2 + 123))
+    principal = _admin_principal()
+    fake_request = type("FakeRequest", (), {"headers": {"x-request-id": "req-unit-1"}})()
 
     spy_success_file = _SpyFile(large_pdf)
     success_upload = UploadFile(file=spy_success_file, filename="large.pdf")
 
     class _SuccessService:
         def upload_and_register(self, **kwargs: Any) -> UploadRegistrationResult:
+            assert kwargs["actor"] == principal
+            assert kwargs["request_id"] == "req-unit-1"
             chunks = kwargs["chunks"]
             # Must still be lazy before consumer pulls chunks.
             assert spy_success_file.read_sizes == []
@@ -249,11 +315,13 @@ def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> No
             )
 
     response = upload_document(
+        request=fake_request,  # type: ignore[arg-type]
         file=success_upload,
         regulation_version_id=version_id,
         language="en",
         document_type="translation",
         orchestration_service=_SuccessService(),  # type: ignore[arg-type]
+        principal=principal,
     )
     assert response.document_id == doc_id  # type: ignore[union-attr]
     assert spy_success_file.closed_explicitly is True
@@ -271,11 +339,13 @@ def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> No
             raise InvalidUploadError("Missing %PDF- header at C:\\secret\\path")
 
     err_response = upload_document(
+        request=fake_request,  # type: ignore[arg-type]
         file=known_err_upload,
         regulation_version_id=version_id,
         language="de",
         document_type="appendix",
         orchestration_service=_InvalidService(),  # type: ignore[arg-type]
+        principal=principal,
     )
     assert err_response.status_code == 415  # type: ignore[union-attr]
     assert spy_known_err_file.closed_explicitly is True
@@ -290,11 +360,13 @@ def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> No
 
     with pytest.raises(RuntimeError):
         upload_document(
+            request=fake_request,  # type: ignore[arg-type]
             file=crash_upload,
             regulation_version_id=version_id,
             language="de",
             document_type="supplementary",
             orchestration_service=_CrashingService(),  # type: ignore[arg-type]
+            principal=principal,
         )
     assert spy_crash_file.closed_explicitly is True
 
@@ -351,6 +423,14 @@ def test_upload_reads_incrementally_and_closes_file_on_success_and_error() -> No
             ChecksumMismatchError("sha256 mismatch for documents/v/d.pdf"),
             500,
             "DOCUMENT_UPLOAD_FAILED",
+        ),
+        (
+            CoordinatorAuthorizationError(
+                "Denied for program C:\\secret",
+                error_code="COORDINATOR_ROLE_REQUIRED",
+            ),
+            403,
+            "COORDINATOR_ROLE_REQUIRED",
         ),
     ],
 )

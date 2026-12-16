@@ -871,12 +871,16 @@ def test_fastapi_auth_dependencies_and_bootstrap_preservation(
         # Optional principal returns 401 when anonymous access is disabled (default)
         assert client.get("/_test/optional").status_code == 401
 
-        # Existing bootstrap ADMIN_API_TOKEN route remains unchanged (401/503)
-        r_upload = client.post(
+        # Existing upload route now uses human OIDC/Dev auth & rejects unauthenticated requests
+        r_upload_unauth = client.post("/api/v1/admin/documents/upload")
+        assert r_upload_unauth.status_code == 401
+
+        # A valid dev token passes authentication on /admin/documents/upload and fails multipart 422
+        r_upload_authed = client.post(
             "/api/v1/admin/documents/upload",
             headers={"Authorization": f"Bearer {valid_tok}"},
         )
-        assert r_upload.status_code in (401, 503)
+        assert r_upload_authed.status_code == 422
 
     # Explicitly enable anonymous public mode: missing header -> anonymous, bad token -> STILL 401
     anon_settings = _make_settings(

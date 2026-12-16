@@ -7,7 +7,9 @@ from studyreg.services.exceptions import (
     AmbiguousRegistrationError,
     ApplicabilityConflictError,
     ApplicabilityNotFoundError,
+    AuditLoggingError,
     DuplicateApplicabilityError,
+    DuplicateMembershipError,
     DuplicateProgramCodeError,
     DuplicateRegistrationError,
     EntityNotFoundError,
@@ -15,8 +17,11 @@ from studyreg.services.exceptions import (
     InstitutionNotFoundError,
     InstitutionScopeMismatchError,
     InvalidApplicabilityCardinalityError,
+    InvalidMembershipTransitionError,
     InvalidStateTransitionError,
     LeaseOwnershipError,
+    MembershipNotFoundError,
+    MembershipValidationError,
     ProgramInactiveError,
     ProgramNotFoundError,
     ProgramValidationError,
@@ -29,6 +34,10 @@ from studyreg.services.exceptions import (
 from studyreg.services.identity_resolution import IdentityResolutionService
 from studyreg.services.ingestion_audit import IngestionEventAuditService
 from studyreg.services.lease_service import IngestionJobLeaseService
+from studyreg.services.membership_administration import (
+    MembershipAdministrationService,
+    MembershipRecordSummary,
+)
 from studyreg.services.program_admin import (
     ApplicabilityLinkSummary,
     CorpusFingerprintSyncResult,
@@ -38,6 +47,12 @@ from studyreg.services.program_admin import (
     PublicationValidationResult,
     RegulationSummary,
     StudyProgramSummary,
+)
+from studyreg.services.security_audit import (
+    ALLOWED_AUDIT_METADATA_KEYS,
+    AuditActorContext,
+    SecurityAuditService,
+    build_safe_audit_metadata,
 )
 from studyreg.services.upload_intent_service import (
     ALLOWED_UPLOAD_INTENT_TRANSITIONS,
@@ -53,15 +68,19 @@ from studyreg.services.upload_orchestration import (
 from studyreg.worker.retry import RetryAllocationService
 
 __all__ = [
+    "ALLOWED_AUDIT_METADATA_KEYS",
     "ALLOWED_UPLOAD_INTENT_TRANSITIONS",
     "AmbiguousRegistrationError",
     "ApplicabilityConflictError",
     "ApplicabilityLinkSummary",
     "ApplicabilityNotFoundError",
+    "AuditActorContext",
+    "AuditLoggingError",
     "CorpusFingerprintSyncResult",
     "DEFAULT_UPLOAD_LEASE_DURATION",
     "DocumentRegistrationService",
     "DuplicateApplicabilityError",
+    "DuplicateMembershipError",
     "DuplicateProgramCodeError",
     "DuplicateRegistrationError",
     "EntityNotFoundError",
@@ -72,8 +91,13 @@ __all__ = [
     "InstitutionNotFoundError",
     "InstitutionScopeMismatchError",
     "InvalidApplicabilityCardinalityError",
+    "InvalidMembershipTransitionError",
     "InvalidStateTransitionError",
     "LeaseOwnershipError",
+    "MembershipAdministrationService",
+    "MembershipNotFoundError",
+    "MembershipRecordSummary",
+    "MembershipValidationError",
     "ProgramAdminService",
     "ProgramApplicabilityScopeResult",
     "ProgramApplicableLinkItem",
@@ -86,6 +110,7 @@ __all__ = [
     "RegulationNotFoundError",
     "RegulationSummary",
     "RetryAllocationService",
+    "SecurityAuditService",
     "ServiceError",
     "StudyProgramSummary",
     "TransactionAResult",
@@ -93,6 +118,7 @@ __all__ = [
     "UploadOrchestrationError",
     "UploadOrchestrationService",
     "UploadRegistrationResult",
+    "build_safe_audit_metadata",
     "normalize_original_filename",
     "validate_upload_intent_transition",
 ]

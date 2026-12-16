@@ -268,12 +268,13 @@ def test_fastapi_auth_dependency_end_to_end_with_postgres() -> None:
             assert r2.status_code == 200
             assert r2.json()["user_id"] == uid1
 
-            # Existing upload route remains protected by ADMIN_API_TOKEN (503 or 401)
+            # Upload route requires human JWT (401 unauth; valid JWT hits 422 form validation).
+            assert client.post("/api/v1/admin/documents/upload").status_code == 401
             r_up = client.post(
                 "/api/v1/admin/documents/upload",
                 headers={"Authorization": f"Bearer {tok}"},
             )
-            assert r_up.status_code in (401, 503)
+            assert r_up.status_code == 422
 
         with factory() as verify_sess:
             persisted = UserRepository().get_by_issuer_and_subject(

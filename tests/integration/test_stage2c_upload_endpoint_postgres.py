@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import text
+from sqlalchemy import create_engine, pool, text
 from sqlalchemy.exc import OperationalError
 
 from studyreg.api import create_app
@@ -19,6 +19,9 @@ from studyreg.api.dependencies import get_document_storage
 from studyreg.config import Settings
 from studyreg.db import create_db_engine, create_session_factory
 from studyreg.models import (
+    AuditActorType,
+    AuditOutcome,
+    GlobalRole,
     IngestionEventType,
     IngestionJobStatus,
     Institution,
@@ -26,29 +29,53 @@ from studyreg.models import (
     Regulation,
     RegulationVersion,
     UploadIntentStatus,
+    User,
 )
 from studyreg.repositories import (
     IngestionEventRepository,
     IngestionJobRepository,
+    SecurityAuditLogRepository,
     SourceDocumentRepository,
     UploadIntentRepository,
 )
+from studyreg.security import issue_dev_token
 from studyreg.storage import LocalDocumentStorage
 
 pytestmark = pytest.mark.integration
 
 EPHEMERAL_ADMIN_TOKEN = "integration-test-admin-token-only"
+DEV_AUTH_SECRET = "integration-stage2c-dev-jwt-secret-key-01"
+DEV_AUTH_AUDIENCE = "studyreg-api-dev"
+DEV_AUTH_ISSUER = "https://dev-auth.studyreg.local"
 
 
 def _cleanup_records(
-    session_factory: Any,
+    migrator_session_factory: Any,
     *,
+    user_ids: list[uuid.UUID],
     reg_ids: list[uuid.UUID],
     ver_ids: list[uuid.UUID],
     doc_ids: list[uuid.UUID],
     intent_ids: list[uuid.UUID],
 ) -> None:
-    with session_factory() as session:
+    with migrator_session_factory() as session:
+        if user_ids:
+            session.execute(
+                text(
+                    "DELETE FROM studyreg.security_audit_logs WHERE actor_user_id = ANY(:user_ids)"
+                ),
+                {"user_ids": user_ids},
+            )
+            session.execute(
+                text(
+                    "DELETE FROM studyreg.user_program_memberships WHERE user_id = ANY(:user_ids)"
+                ),
+                {"user_ids": user_ids},
+            )
+            session.execute(
+                text("DELETE FROM studyreg.users WHERE id = ANY(:user_ids)"),
+                {"user_ids": user_ids},
+            )
         if doc_ids:
             job_ids = list(
                 session.execute(
@@ -111,12 +138,13 @@ def _cleanup_records(
         session.commit()
 
 
-def _seed_version(
+def _seed_version_and_admin(
     session_factory: Any,
     *,
+    user_ids: list[uuid.UUID],
     reg_ids: list[uuid.UUID],
     ver_ids: list[uuid.UUID],
-) -> RegulationVersion:
+) -> tuple[RegulationVersion, User]:
     with session_factory() as session:
         inst = Institution(
             id=uuid.uuid4(),
@@ -134,14 +162,28 @@ def _seed_version(
             valid_from=date(2026, 4, 1),
             is_current=True,
         )
-        session.add_all([inst, reg, ver])
+        admin_user = User(
+            id=uuid.uuid4(),
+            issuer=DEV_AUTH_ISSUER,
+            external_subject=f"admin-upload-{uuid.uuid4().hex[:12]}",
+            global_role=GlobalRole.PLATFORM_ADMIN.value,
+            is_active=True,
+        )
+        session.add_all([inst, reg, ver, admin_user])
         session.commit()
+        user_ids.append(admin_user.id)
         reg_ids.append(reg.id)
         ver_ids.append(ver.id)
-        return ver
+        return ver, admin_user
 
 
-def _build_live_test_settings(tmp_path: Path, *, admin_token: str | None) -> Settings:
+def _build_live_test_settings(
+    tmp_path: Path,
+    *,
+    admin_token: str | None,
+    auth_provider: str = "dev",
+    dev_secret: str | None = DEV_AUTH_SECRET,
+) -> Settings:
     base = Settings()
     assert base.DATABASE_USER == "studyreg_app"
     return base.model_copy(
@@ -150,6 +192,12 @@ def _build_live_test_settings(tmp_path: Path, *, admin_token: str | None) -> Set
             "DOCUMENT_STORAGE_DIR": tmp_path / "data" / "documents",
             "TEMP_STORAGE_DIR": tmp_path / "data" / "temp",
             "ADMIN_API_TOKEN": SecretStr(admin_token) if admin_token is not None else None,
+            "AUTH_PROVIDER": auth_provider,
+            "DEV_AUTH_SECRET": SecretStr(dev_secret) if dev_secret is not None else None,
+            "DEV_AUTH_ISSUER": DEV_AUTH_ISSUER,
+            "DEV_AUTH_AUDIENCE": DEV_AUTH_AUDIENCE,
+            "OIDC_ISSUER_URL": None,
+            "OIDC_AUDIENCE": None,
         }
     )
 
@@ -166,20 +214,38 @@ def _check_postgres_reachable(settings: Settings) -> None:
 
 
 def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Path) -> None:
-    """Verify exact route, auth, health probes, 202 DB/storage persistence, 409/415/404, and 413."""
+    """Verify exact route, OIDC auth cutover, health probes, 202 DB/audit/storage persistence."""
     settings = _build_live_test_settings(tmp_path, admin_token=EPHEMERAL_ADMIN_TOKEN)
     _check_postgres_reachable(settings)
 
+    user_ids: list[uuid.UUID] = []
     reg_ids: list[uuid.UUID] = []
     ver_ids: list[uuid.UUID] = []
     doc_ids: list[uuid.UUID] = []
     intent_ids: list[uuid.UUID] = []
 
-    admin_engine = create_db_engine(settings)
-    cleanup_factory = create_session_factory(admin_engine)
+    runtime_engine = create_db_engine(settings)
+    runtime_factory = create_session_factory(runtime_engine)
+    migrator_engine = create_engine(
+        settings.get_sqlalchemy_url(for_migration=True),
+        poolclass=pool.NullPool,
+        connect_args={"options": "-csearch_path=public"},
+    )
+    migrator_factory = create_session_factory(migrator_engine)
 
     try:
-        version = _seed_version(cleanup_factory, reg_ids=reg_ids, ver_ids=ver_ids)
+        version, admin_user = _seed_version_and_admin(
+            runtime_factory,
+            user_ids=user_ids,
+            reg_ids=reg_ids,
+            ver_ids=ver_ids,
+        )
+        admin_jwt = issue_dev_token(
+            signing_secret=DEV_AUTH_SECRET,
+            subject=admin_user.external_subject,
+            issuer=DEV_AUTH_ISSUER,
+            audience=DEV_AUTH_AUDIENCE,
+        )
         pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
         expected_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
 
@@ -189,7 +255,7 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             assert client.get("/health/live").status_code == 200
             assert client.get("/health/ready").status_code == 200
 
-            # 2. Unauthenticated upload fails with 401
+            # 2. Unauthenticated upload & legacy ADMIN_API_TOKEN both fail with 401
             unauth = client.post(
                 "/api/v1/admin/documents/upload",
                 files={"file": ("po.pdf", pdf_bytes, "application/pdf")},
@@ -202,10 +268,25 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             assert unauth.status_code == 401
             assert unauth.headers.get("www-authenticate") == "Bearer"
 
-            # 3. Valid authenticated upload persists DB state + immutable file
-            ok_resp = client.post(
+            legacy_token = client.post(
                 "/api/v1/admin/documents/upload",
                 headers={"Authorization": f"Bearer {EPHEMERAL_ADMIN_TOKEN}"},
+                files={"file": ("po.pdf", pdf_bytes, "application/pdf")},
+                data={
+                    "regulation_version_id": str(version.id),
+                    "language": "de",
+                    "document_type": "original",
+                },
+            )
+            assert legacy_token.status_code == 401
+
+            # 3. Valid OIDC/Dev-JWT authenticated admin upload persists DB state + audit + file
+            ok_resp = client.post(
+                "/api/v1/admin/documents/upload",
+                headers={
+                    "Authorization": f"Bearer {admin_jwt}",
+                    "X-Request-Id": "stage2c-live-upload-1",
+                },
                 files={"file": ("../../spo_2026.pdf", pdf_bytes, "application/pdf")},
                 data={
                     "regulation_version_id": str(version.id),
@@ -233,7 +314,7 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             # 4. Duplicate upload returns 409 DUPLICATE_DOCUMENT
             dup_resp = client.post(
                 "/api/v1/admin/documents/upload",
-                headers={"Authorization": f"Bearer {EPHEMERAL_ADMIN_TOKEN}"},
+                headers={"Authorization": f"Bearer {admin_jwt}"},
                 files={"file": ("spo_2026_dup.pdf", pdf_bytes, "application/pdf")},
                 data={
                     "regulation_version_id": str(version.id),
@@ -247,7 +328,7 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             # 5. Non-PDF disguised with application/pdf returns 415
             bad_pdf = client.post(
                 "/api/v1/admin/documents/upload",
-                headers={"Authorization": f"Bearer {EPHEMERAL_ADMIN_TOKEN}"},
+                headers={"Authorization": f"Bearer {admin_jwt}"},
                 files={"file": ("fake.pdf", b"<html>not a pdf</html>", "application/pdf")},
                 data={
                     "regulation_version_id": str(version.id),
@@ -261,7 +342,7 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             # 6. Unknown regulation_version_id returns 404
             unknown_ver = client.post(
                 "/api/v1/admin/documents/upload",
-                headers={"Authorization": f"Bearer {EPHEMERAL_ADMIN_TOKEN}"},
+                headers={"Authorization": f"Bearer {admin_jwt}"},
                 files={"file": ("other.pdf", b"%PDF-1.4\n%%EOF\n", "application/pdf")},
                 data={
                     "regulation_version_id": str(uuid.uuid4()),
@@ -283,7 +364,7 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             app.dependency_overrides[get_document_storage] = lambda: small_storage
             too_big = client.post(
                 "/api/v1/admin/documents/upload",
-                headers={"Authorization": f"Bearer {EPHEMERAL_ADMIN_TOKEN}"},
+                headers={"Authorization": f"Bearer {admin_jwt}"},
                 files={"file": ("big.pdf", pdf_bytes, "application/pdf")},
                 data={
                     "regulation_version_id": str(version.id),
@@ -294,12 +375,19 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             assert too_big.status_code == 413
             assert too_big.json()["error_code"] == "UPLOAD_SIZE_LIMIT_EXCEEDED"
 
-        # 8. Unconfigured ADMIN_API_TOKEN fails closed with 503
-        unconfigured_app = create_app(_build_live_test_settings(tmp_path, admin_token=None))
+        # 8. Unconfigured OIDC IdentityProvider fails closed with 503
+        unconfigured_app = create_app(
+            _build_live_test_settings(
+                tmp_path,
+                admin_token=None,
+                auth_provider="oidc",
+                dev_secret=None,
+            )
+        )
         with TestClient(unconfigured_app) as unconfigured_client:
             closed_resp = unconfigured_client.post(
                 "/api/v1/admin/documents/upload",
-                headers={"Authorization": "Bearer anything"},
+                headers={"Authorization": f"Bearer {admin_jwt}"},
                 files={"file": ("po.pdf", pdf_bytes, "application/pdf")},
                 data={
                     "regulation_version_id": str(version.id),
@@ -309,12 +397,17 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             )
             assert closed_resp.status_code == 503
 
-        # 9. Verify persisted PostgreSQL rows & permanent filesystem artifact
-        with cleanup_factory() as session:
+        # 9. Verify persisted PostgreSQL rows, audit trail & permanent filesystem artifact
+        with runtime_factory() as session:
             doc = SourceDocumentRepository().get_by_id(session, doc_id)
             intent = UploadIntentRepository().get_by_id(session, doc_id)
             job = IngestionJobRepository().get_by_id(session, job_id)
             events = IngestionEventRepository().list_for_job(session, job_id)
+            audit_logs = SecurityAuditLogRepository().list_logs(
+                session,
+                action="document.uploaded",
+                actor_user_id=admin_user.id,
+            )
 
             assert doc is not None
             assert doc.regulation_version_id == version.id
@@ -326,12 +419,19 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
             assert job is not None
             assert job.status == IngestionJobStatus.PENDING.value
             assert [ev.event_type for ev in events] == [IngestionEventType.FILE_VALIDATION.value]
+            assert any(
+                entry.actor_type == AuditActorType.HUMAN_USER.value
+                and entry.resource_id == doc_id
+                and entry.outcome == AuditOutcome.SUCCEEDED.value
+                and entry.request_id == "stage2c-live-upload-1"
+                for entry in audit_logs
+            )
 
             permanent_file = settings.DOCUMENT_STORAGE_DIR / doc.storage_key
             assert permanent_file.is_file()
             assert permanent_file.read_bytes() == pdf_bytes
     finally:
-        with cleanup_factory() as session:
+        with runtime_factory() as session:
             extra_intents = list(
                 session.execute(
                     text(
@@ -348,10 +448,12 @@ def test_upload_endpoint_end_to_end_with_postgres_and_health_routes(tmp_path: Pa
                     intent_ids.append(item)
             session.commit()
         _cleanup_records(
-            cleanup_factory,
+            migrator_factory,
+            user_ids=user_ids,
             reg_ids=reg_ids,
             ver_ids=ver_ids,
             doc_ids=doc_ids,
             intent_ids=intent_ids,
         )
-        admin_engine.dispose()
+        runtime_engine.dispose()
+        migrator_engine.dispose()

@@ -70,13 +70,13 @@ flowchart LR
   - `WorkerIdentityProvider` (`OIDCWorkerIdentityProvider` validating dedicated `WORKER_OIDC_AUDIENCE`, client allowlist, and narrow scopes, strictly separate from `studyreg_app` DB role, lease-fencing `worker_id`, and bootstrap `ADMIN_API_TOKEN`) + reusable FastAPI auth dependencies (`require_admin` preserved unchanged until Stage 1D-D).
 - **Acceptance Criteria:** Contract, unit, and PostgreSQL integration tests verify OIDC/JWKS key rotation & failures (`401`/`503`), atomic concurrent first-login resolution, all 4 human roles + membership expiry/status isolation, `worker_service` separation, anonymous opt-in guards, and unchanged `/api/v1/admin/documents/upload` bootstrap auth.
 
-### Stage 1D-D — Audit Logging and Protected APIs
+### Stage 1D-D — Audit Logging and Protected APIs *(Completed)*
 - **Dependencies:** Stage 1D-B & Stage 1D-C.
 - **Scope:**
-  - `SecurityAuditRepository` & `SecurityAuditService` writing append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`, plus database-enforced append-only audit permissions/triggers.
-  - Membership administration mutation services & endpoints (`PUT /api/v1/admin/programs/{program_id}/memberships/{user_id}`).
-  - Protected REST routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `platform_admin` / assigned `program_coordinator` principals (keeping `ADMIN_API_TOKEN` strictly break-glass).
-- **Acceptance Criteria:** End-to-end PostgreSQL FastAPI tests verify RBAC enforcement across all endpoints, unauthenticated `401` default, zero tokens/secrets/unnecessary PII in `security_audit_logs`, and full audit trail capture for uploads, program edits, and membership grants.
+  - `SecurityAuditLogRepository` & `SecurityAuditService` writing append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`, plus PostgreSQL-enforced append-only privileges (`SELECT, INSERT` for `studyreg_app`; `UPDATE, DELETE, TRUNCATE` revoked from `studyreg_app` and `PUBLIC`).
+  - `MembershipAdministrationService` & Platform Administrator endpoints (`GET/POST /api/v1/admin/users/{user_id}/memberships`, `PATCH /api/v1/admin/users/{user_id}/memberships/{membership_id}`) executing membership mutations and `membership.*` audits atomically in single PostgreSQL transactions.
+  - Protected REST routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/institutions`, `/api/v1/admin/programs` (GET/POST), `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `platform_admin` / assigned `program_coordinator` principals with `document.uploaded` audit capture (keeping `ADMIN_API_TOKEN` dormant and rejected on ordinary endpoints).
+- **Acceptance Criteria:** End-to-end PostgreSQL FastAPI tests verify RBAC enforcement across all endpoints, unauthenticated `401` default, runtime PostgreSQL `UPDATE`/`DELETE`/`TRUNCATE` denial on `security_audit_logs`, atomic rollback when audit writes fail, zero tokens/secrets/unnecessary PII in `security_audit_logs`, and full audit trail capture for uploads, program creation, and membership changes.
 
 ---
 

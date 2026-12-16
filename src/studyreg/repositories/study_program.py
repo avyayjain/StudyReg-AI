@@ -164,6 +164,42 @@ class StudyProgramRepository:
         )
         return list(session.scalars(stmt).all())
 
+    def list_by_ids(
+        self,
+        session: Session,
+        study_program_ids: Sequence[uuid.UUID],
+        *,
+        institution_id: uuid.UUID | None = None,
+        active_only: bool = True,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[StudyProgram]:
+        """List programs matching `study_program_ids` deterministically with optional filters."""
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not (1 <= limit <= MAX_PROGRAM_LIST_LIMIT)
+        ):
+            raise ValueError(f"limit must be an integer in [1, {MAX_PROGRAM_LIST_LIMIT}].")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer.")
+
+        unique_ids = sorted(set(study_program_ids), key=str)
+        if not unique_ids:
+            return []
+
+        stmt = select(StudyProgram).where(StudyProgram.id.in_(unique_ids))
+        if institution_id is not None:
+            stmt = stmt.where(StudyProgram.institution_id == institution_id)
+        if active_only:
+            stmt = stmt.where(StudyProgram.is_active.is_(True))
+        stmt = (
+            stmt.order_by(StudyProgram.program_code.asc(), StudyProgram.id.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(session.scalars(stmt).all())
+
     def update_corpus_fingerprint(
         self,
         session: Session,

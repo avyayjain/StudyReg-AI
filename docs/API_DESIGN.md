@@ -32,10 +32,10 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 | Group | Base Path | Auth & RBAC Requirement | Status |
 | :--- | :--- | :--- | :--- |
 | **Health & Readiness** | `/health/*` | Public (`503` if mandatory PG fails; optional Redis status reported non-fatally) | **Implemented** |
-| **Current Principal & Programs** | `/api/v1/me`, `/api/v1/programs*` | **Login-required default (`401` if unauthenticated)**; optional guest public view only if `AUTH_ALLOW_ANONYMOUS_PUBLIC=True`; writes restricted by role | Planned (Phase 1D-D) |
-| **Regulations & Versions** | `/api/v1/regulations*`, `/api/v1/versions*` | Program/visibility-scoped read (authenticated default); Coordinator (assigned) or Platform Admin write | Planned (Phase 1D–1E) |
-| **Documents & Page Previews** | `/api/v1/documents*`, `/api/v1/admin/documents/upload` | **Upload implemented** (bootstrap `ADMIN_API_TOKEN` → upgraded in Phase 1D-D to Coordinator/Admin OIDC RBAC); read & PNG preview enforce auth & program/visibility AuthZ | **Partial (Upload Done)** |
-| **Platform & Coordinator Admin** | `/api/v1/admin/programs*`, `/api/v1/admin/users*`, `/api/v1/admin/audit-logs` | `Platform Administrator` (global/programs/memberships) or scoped `Program Coordinator` | Planned (Phase 1D-D) |
+| **Current Principal & Programs** | `/api/v1/me`, `/api/v1/programs*` | **Login-required (`401` if unauthenticated)**; `/api/v1/programs` scoped by active memberships/admin role; `/api/v1/programs/{program_id}` enforces `require_program_access` | **Implemented (Phase 1D-D)** |
+| **Regulations & Versions** | `/api/v1/regulations*`, `/api/v1/versions*` | Program/visibility-scoped read (authenticated default); Coordinator (assigned) or Platform Admin write | Planned (Phase 1E) |
+| **Documents & Page Previews** | `/api/v1/documents*`, `/api/v1/admin/documents/upload` | **Upload implemented (Phase 1D-D OIDC/RBAC cutover: Platform Admin or authorized Program Coordinator)**; read & PNG preview enforce auth & program/visibility AuthZ | **Partial (Upload Done)** |
+| **Platform & Coordinator Admin** | `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/users*`, `/api/v1/admin/audit-logs` | `Platform Administrator` (`require_platform_admin`) for institution/program/membership/audit management | **Implemented (Phase 1D-D)** |
 | **Program-Aware Q&A, Citations & Feedback** | `/api/v1/query`, `/api/v1/citations/*`, `/api/v1/feedback` | **Login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`)** + authorized `study_program_id` + rate limit | Planned (Phase 1E) |
 
 ---
@@ -47,23 +47,24 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 
 ---
 
-## 3. Identity & Multi-Program Catalog Contracts (Planned Phase 1D)
+## 3. Identity & Multi-Program Catalog Contracts (Implemented Phase 1D-D)
 
 ### 3.1 `GET /api/v1/me`
-- **Auth:** Authenticated Bearer JWT (`OIDC` / dev).
-- **Response (`200 OK`):** `PrincipalSummaryResponse` (`user_id`, `global_role`, `program_memberships: list[{study_program_id, institution_id, program_code, title, role, status}]`).
+- **Auth:** Authenticated Bearer JWT (`OIDC` / non-prod `dev`).
+- **Response (`200 OK`):** `MeResponse` (`user_id`, `global_role`, `is_active`, `memberships: list[{study_program_id, institution_id, role, status, expires_at}]` containing active unexpired grants only; never returns `external_subject`, raw claims, or bearer tokens).
 
 ### 3.2 `GET /api/v1/programs` & `GET /api/v1/programs/{program_id}`
 - **Purpose:** List study programs the caller is authorized to browse/query (zero hardcoded MPMD/MBS lists in UI).
-- **Query Params:** `institution_id: UUID | None`, `q: str | None`, `include_inactive: bool = False`, `limit`, `offset`.
-- **Response (`200 OK`):** `StudyProgramListResponse` (`id`, `institution_id`, `institution_name`, `program_code`, `title`, `degree_type`, `faculty`, `default_language`, `is_active`) and detail including applicable `RegulationSummary` records (`applicability_scope`, `is_primary`, current version).
+- **Visibility Scoping:** `Platform Administrator` sees all active programs; non-admin authenticated callers see only active programs for which they hold an active unexpired membership. `GET /api/v1/programs/{program_id}` enforces `require_program_access` (`403` when unauthorized, `404` when missing or inactive for non-admins).
+- **Query Params (`GET /api/v1/programs`):** `institution_id: UUID | None`, `limit: int = 100`, `offset: int = 0`.
+- **Response (`200 OK`):** `ProgramListResponse` / `ProgramSummaryResponse` (`id`, `institution_id`, `program_code`, `title`, `degree_type`, `faculty`, `default_language`, `corpus_fingerprint`, `is_active`, `created_at`, `updated_at`).
 
-### 3.3 `POST /api/v1/admin/institutions`, `POST /api/v1/admin/programs` & `PATCH /api/v1/admin/programs/{program_id}`
-- **Auth:** `Platform Administrator` only (`403` for Coordinator/Faculty/Student).
-- **Request:** `InstitutionCreateRequest` (`name: str`, `is_active: bool = True`); `StudyProgramCreateRequest` (`institution_id: UUID`, `program_code` unique within `institution_id`, `title`, `degree_type`, `faculty`, `default_language`).
-- **Audit:** Records `INSTITUTION_CREATED` / `PROGRAM_CREATED` / `PROGRAM_UPDATED` in `security_audit_logs`.
+### 3.3 `GET /api/v1/admin/institutions`, `GET /api/v1/admin/programs` & `POST /api/v1/admin/programs`
+- **Auth:** `Platform Administrator` only (`require_platform_admin`, `403` for Coordinator/Faculty/Student).
+- **Request (`POST /api/v1/admin/programs`):** `CreateProgramRequest` (`institution_id: UUID`, `program_code` unique within `institution_id`, `title`, `degree_type`, `faculty`, `default_language`, `is_active`).
+- **Audit:** Records `program.created` in `security_audit_logs` within the same PostgreSQL transaction.
 
-### 3.4 `POST /api/v1/admin/programs/{program_id}/regulations` & `DELETE .../regulations/{regulation_id}`
+### 3.4 `POST /api/v1/admin/programs/{program_id}/regulations` & `DELETE .../regulations/{regulation_id}` *(Planned)*
 - **Purpose:** Link/unlink a same-institution `Regulation` to a `StudyProgram` via `ProgramRegulationApplicability` (`is_primary`, `effective_from`, `effective_to`), updating affected `study_programs.corpus_fingerprint` **within the same PostgreSQL transaction** while holding a row lock on the parent `Regulation` (`FOR UPDATE`) so prior semantic cache entries become immediately unreachable (async best-effort Redis cleanup follows commit).
 - **Applicability & Cardinality Rules:**
   - `program_specific`: requires explicit link (`== 1` program; DB partial unique index `uq_pra_single_program_specific` + lock-guarded check reject a second program with `409`/`422`).
@@ -72,20 +73,22 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
   - Cross-institution links rejected by composite same-institution FK (`422`/`409`).
 - **Auth:** `Platform Administrator` OR assigned `Program Coordinator` for `program_id` (excluding `institution_wide` regulations, which remain `Platform Administrator`-only).
 
-### 3.5 `PUT /api/v1/admin/programs/{program_id}/memberships/{user_id}` & `GET /api/v1/admin/audit-logs`
-- **Auth:** `Platform Administrator` only. Upserts current `UserProgramMembership` (`role`: `student | faculty | program_coordinator`, `status`: `active | suspended | revoked`, `expires_at`) and queries `security_audit_logs` indexed by `occurred_at`, `actor_type`, `actor_user_id`, `action`, `institution_id`, and `study_program_id`.
+### 3.5 `GET/POST /api/v1/admin/users/{user_id}/memberships`, `PATCH /api/v1/admin/users/{user_id}/memberships/{membership_id}` & `GET /api/v1/admin/audit-logs`
+- **Auth:** `Platform Administrator` only (`require_platform_admin`).
+- **Membership Mutations:** Creates (`201 Created`, `409` on duplicate `(user_id, study_program_id)`) or updates (`PATCH`: role, status transitions `active` / `suspended` / `revoked`, `expires_at`) `UserProgramMembership` (`student | faculty | program_coordinator`; `platform_admin` rejected), persisting corresponding `membership.*` audit events atomically inside the same transaction.
+- **Audit Query (`GET /api/v1/admin/audit-logs`):** Paginated, newest-first sanitized query over `security_audit_logs` supporting `action`, `outcome`, `actor_type`, `actor_user_id`, `resource_type`, `resource_id`, `institution_id`, `study_program_id`, `limit`, and `offset`.
 
 ---
 
 ## 4. Regulations, Versions, Documents & Previews
 
-### 4.1 `POST /api/v1/admin/regulations`, `POST .../versions`, `POST .../activate`
+### 4.1 `POST /api/v1/admin/regulations`, `POST .../versions`, `POST .../activate` *(Planned)*
 - **Extended Fields:** `RegulationCreateRequest` includes `institution_id: UUID`, `applicability_scope: Literal["program_specific", "shared", "institution_wide"]`, `visibility: Literal["public", "program_members", "staff_only", "admin_only"]`, and optional initial `study_program_ids: list[UUID]`.
 - **Auth:** `Platform Administrator` for `institution_wide` or multi-program `shared` regulations; assigned `Program Coordinator` allowed for their `program_specific` regulations. Version activation locks parent `Regulation`, validates cardinality (`program_specific == 1`, `shared >= 2`, `institution_wide == 0`), updates `is_current=True`, and bumps affected `study_programs.corpus_fingerprint` (`program_specific`/`shared`) or `institutions.corpus_fingerprint` (`institution_wide`) inside the same transaction.
 
-### 4.2 `POST /api/v1/admin/documents/upload` *(Implemented; RBAC Upgrade Planned Phase 1D)*
-- **Current Implemented Contract (`src/studyreg/api/routes/documents.py`):** Protected by fail-closed `require_admin` (`ADMIN_API_TOKEN` bearer token, `401` / `503`), accepting `multipart/form-data` (`file`, `regulation_version_id`, `language`, `document_type`), returning `202 Accepted` (`DocumentUploadResponse`) via `UploadOrchestrationService`.
-- **Phase 1D Upgrade:** Accepts OIDC `Platform Administrator` or authorized `Program Coordinator` for every program linked to `regulation_version_id` (while retaining `ADMIN_API_TOKEN` strictly for explicit break-glass setup/recovery, logged in `security_audit_logs`). No existing field names or `UploadOrchestrationService` invariants break.
+### 4.2 `POST /api/v1/admin/documents/upload` *(Implemented; Phase 1D-D OIDC/RBAC Cutover)*
+- **Implemented Contract (`src/studyreg/api/routes/documents.py`):** Requires authenticated human OIDC/Dev Bearer JWT (`get_current_human_principal`) — `ADMIN_API_TOKEN` is rejected (`401`). Resolves `regulation_version_id` -> `Regulation` -> `program_regulation_applicability` server-side from PostgreSQL (never trusting client program IDs) and enforces `AuthorizationPolicy`: `Platform Administrator`, or active unexpired `program_coordinator` for the linked program (`program_specific`) or **all** linked programs (`shared`), while keeping `institution_wide` strictly `Platform Administrator`-only (`403` for students, faculty, non-linked coordinators, and non-admin `institution_wide`).
+- **Audit & Registration:** Accepts `multipart/form-data` (`file`, `regulation_version_id`, `language`, `document_type`), returns `202 Accepted` (`DocumentUploadResponse`) via `UploadOrchestrationService`, commits `document.uploaded` (`succeeded`) inside Transaction A without holding DB transactions during file I/O, and records sanitized `denied`/`failed` audit events separately when actor identity is known.
 
 ### 4.3 `GET /api/v1/versions/{version_id}/documents`, `GET /api/v1/documents/{document_id}`, `GET .../pages/{page_number}/preview`
 - **Authorization:** Verifies the caller has visibility access to at least one `StudyProgram` linked to the document's `Regulation` (or `institution_wide` match) before returning metadata or streaming `image/png` (`403` / `404` otherwise). Never returns raw `storage_key`s or S3 internal keys.

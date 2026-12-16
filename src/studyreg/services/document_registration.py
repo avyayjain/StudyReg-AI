@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from studyreg.models import (
+    AuditOutcome,
     DocumentType,
     IngestionEvent,
     IngestionEventStatus,
@@ -17,6 +18,7 @@ from studyreg.models import (
     IngestionJobStatus,
     IngestionJobType,
     ProcessingStatus,
+    SecurityAuditLog,
     SourceDocument,
     UploadIntent,
 )
@@ -36,6 +38,7 @@ from studyreg.services.exceptions import (
     RegistrationIntegrityError,
 )
 from studyreg.services.ingestion_audit import IngestionEventAuditService
+from studyreg.services.security_audit import AuditActorContext, SecurityAuditService
 from studyreg.services.upload_intent_service import UploadIntentLifecycleService
 
 
@@ -47,6 +50,7 @@ class TransactionAResult:
     source_document: SourceDocument
     ingestion_job: IngestionJob
     file_validation_event: IngestionEvent
+    security_audit_log: SecurityAuditLog | None = None
 
 
 class DocumentRegistrationService:
@@ -60,6 +64,7 @@ class DocumentRegistrationService:
         job_repo: IngestionJobRepository | None = None,
         intent_service: UploadIntentLifecycleService | None = None,
         audit_service: IngestionEventAuditService | None = None,
+        security_audit_service: SecurityAuditService | None = None,
     ) -> None:
         self._intent_repo = intent_repo or UploadIntentRepository()
         self._document_repo = document_repo or SourceDocumentRepository()
@@ -69,6 +74,7 @@ class DocumentRegistrationService:
             document_repo=self._document_repo,
         )
         self._audit_service = audit_service or IngestionEventAuditService()
+        self._security_audit_service = security_audit_service or SecurityAuditService()
 
     def register_uploaded_document(
         self,
@@ -85,6 +91,12 @@ class DocumentRegistrationService:
         page_count: int | None = None,
         event_message: str = "Uploaded PDF validated and registered.",
         event_metadata: dict[str, Any] | None = None,
+        audit_actor: AuditActorContext | None = None,
+        audit_institution_id: uuid.UUID | None = None,
+        audit_study_program_id: uuid.UUID | None = None,
+        audit_regulation_id: uuid.UUID | None = None,
+        audit_applicability_scope: str | None = None,
+        audit_size_bytes: int | None = None,
     ) -> TransactionAResult:
         """Atomically execute Transaction A inside the caller's database transaction.
 
@@ -195,9 +207,39 @@ class DocumentRegistrationService:
             event_metadata=metadata,
         )
 
+        security_audit_log: SecurityAuditLog | None = None
+        if audit_actor is not None:
+            sec_meta: dict[str, Any] = {
+                "regulation_version_id": regulation_version_id,
+                "source_document_id": persisted_doc.id,
+                "ingestion_job_id": persisted_job.id,
+                "document_type": persisted_doc.document_type,
+                "language": persisted_doc.language,
+                "sha256_checksum": persisted_doc.sha256_checksum,
+            }
+            if audit_regulation_id is not None:
+                sec_meta["regulation_id"] = audit_regulation_id
+            if audit_applicability_scope is not None:
+                sec_meta["applicability_scope"] = audit_applicability_scope
+            if audit_size_bytes is not None:
+                sec_meta["size_bytes"] = audit_size_bytes
+
+            security_audit_log = self._security_audit_service.record_event(
+                session,
+                actor=audit_actor,
+                action="document.uploaded",
+                resource_type="source_document",
+                resource_id=persisted_doc.id,
+                institution_id=audit_institution_id,
+                study_program_id=audit_study_program_id,
+                outcome=AuditOutcome.SUCCEEDED,
+                metadata=sec_meta,
+            )
+
         return TransactionAResult(
             upload_intent=registered_intent,
             source_document=persisted_doc,
             ingestion_job=persisted_job,
             file_validation_event=persisted_event,
+            security_audit_log=security_audit_log,
         )
