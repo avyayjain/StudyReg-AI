@@ -12,9 +12,11 @@ from typing import Any
 
 from scripts.benchmarks.pdf_extraction.adapters.common import DocumentExtractionResult
 from scripts.benchmarks.pdf_extraction.environment import (
+    assert_no_local_path_disclosure,
     collect_host_environment_summary,
     collect_huggingface_model_licenses,
     collect_installed_package_licenses,
+    evaluate_docling_licensing,
     evaluate_storage_preflight,
     measure_directory_size,
 )
@@ -76,6 +78,49 @@ def _run_subprocess_backend(
     env["PYTHONPATH"] = str(REPO_ROOT)
     subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, check=True)
     return json.loads(output_json.read_text(encoding="utf-8"))
+
+
+def _probe_page_counts(
+    *,
+    manifest_obj: DatasetManifest,
+    manifest_path: Path,
+    data_dir: Path,
+    pymupdf_python: Path,
+    docling_python: Path,
+    cache_dir: Path,
+    scratch_dir: Path,
+) -> dict[Path, int]:
+    """Independently measure source PDF page counts via isolated env before dataset approval."""
+    backend: str | None = None
+    python_exe: Path | None = None
+    if pymupdf_python.is_file():
+        backend = "pymupdf"
+        python_exe = pymupdf_python
+    elif docling_python.is_file():
+        backend = "docling"
+        python_exe = docling_python
+
+    if backend is None or python_exe is None:
+        return {}
+
+    inspect_json = scratch_dir / "inspect_pages.json"
+    res = _run_subprocess_backend(
+        python_exe=python_exe,
+        backend=backend,
+        mode="inspect-pages",
+        manifest=manifest_path,
+        data_dir=data_dir,
+        output_json=inspect_json,
+        cache_dir=cache_dir,
+        scratch_dir=scratch_dir,
+    )
+    raw_counts = res.get("page_counts", {})
+    by_path: dict[Path, int] = {}
+    root = data_dir.resolve()
+    for doc in manifest_obj.documents:
+        if doc.doc_id in raw_counts:
+            by_path[(root / doc.local_relpath).resolve()] = int(raw_counts[doc.doc_id])
+    return by_path
 
 
 def _load_extractions(directory: Path) -> list[DocumentExtractionResult]:
@@ -156,7 +201,22 @@ def main(argv: list[str] | None = None) -> int:
         manifest_obj = DatasetManifest.load(resolved_manifest)
         if resolved_annotations is not None and resolved_annotations.is_file():
             annotations_obj = GoldAnnotations.load(resolved_annotations)
-        vrep = verify_dataset_files(manifest_obj, resolved_data_dir, annotations=annotations_obj)
+        probed_counts = _probe_page_counts(
+            manifest_obj=manifest_obj,
+            manifest_path=resolved_manifest,
+            data_dir=resolved_data_dir,
+            pymupdf_python=args.pymupdf_python,
+            docling_python=args.docling_python,
+            cache_dir=args.cache_dir,
+            scratch_dir=args.scratch_dir,
+        )
+        vrep = verify_dataset_files(
+            manifest_obj,
+            resolved_data_dir,
+            annotations=annotations_obj,
+            page_counter=(lambda p: probed_counts[p.resolve()]) if probed_counts else None,
+            require_page_counter=True,
+        )
         dataset_report_dict = vrep.to_summary_dict()
 
     licenses_summary: dict[str, Any] = {}
@@ -177,6 +237,18 @@ def main(argv: list[str] | None = None) -> int:
             "all_clear": all(m["review_status"] == "PERMISSIVE" for m in model_weights),
             "models": model_weights,
         }
+    else:
+        licenses_summary["docling_model_weights"] = {
+            "total_models": 0,
+            "all_clear": False,
+            "models": [],
+        }
+
+    overall_licensing = evaluate_docling_licensing(
+        licenses_summary.get("docling_env"),
+        licenses_summary["docling_model_weights"]["models"],
+    )
+    licenses_summary["overall_evaluation"] = overall_licensing
 
     baseline_run: dict[str, Any] | None = None
     candidate_run: dict[str, Any] | None = None
@@ -261,11 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             "free_disk_after_bytes": res.get("disk_after_free_bytes"),
         }
 
-    docling_lic_clear = (
-        licenses_summary["docling_env"]["all_clear"] if "docling_env" in licenses_summary else None
-    )
-    if docling_lic_clear is True and "docling_model_weights" in licenses_summary:
-        docling_lic_clear = bool(licenses_summary["docling_model_weights"]["all_clear"])
+    docling_lic_clear = bool(overall_licensing["overall_clear"])
 
     gates = evaluate_adoption_gates(
         preflight_passed=preflight.passed,
@@ -278,8 +346,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     report = {
-        "schema_version": "1.0",
-        "python_executable": sys.executable,
+        "schema_version": "1.1",
+        "runtime_python": {
+            "version": sys.version.split()[0],
+            "bits": 64 if sys.maxsize > 2**32 else 32,
+        },
         "host_environment": env_summary,
         "storage_preflight": preflight.to_dict(),
         "isolated_env_sizes_bytes": {
@@ -316,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         "gate_decision": gates.to_dict(),
     }
 
+    assert_no_local_path_disclosure(report)
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
     args.output_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0

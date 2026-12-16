@@ -7,9 +7,11 @@ import ctypes.wintypes as wt
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,12 @@ from typing import Any
 PROJECT_BUDGET_BYTES = 10 * 1024**3
 MIN_FREE_DISK_AFTER_BYTES = 2 * 1024**3
 MIN_AVAILABLE_RAM_BYTES = 4 * 1024**3
+EXPECTED_DOCLING_MODEL_REPOS: tuple[str, ...] = (
+    "docling-project/docling-layout-heron",
+    "docling-project/docling-models",
+)
+_DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\]")
+_UNIX_USER_PATH_RE = re.compile(r"/(?:Users|home)/[^\s/\"']+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,14 +36,19 @@ class DiskSnapshot:
     used_bytes: int
     free_bytes: int
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize snapshot."""
-        return {
-            **asdict(self),
+    def to_dict(self, *, include_paths: bool = False) -> dict[str, Any]:
+        """Serialize snapshot without exposing local filesystem paths by default."""
+        data = {
+            "total_bytes": self.total_bytes,
+            "used_bytes": self.used_bytes,
+            "free_bytes": self.free_bytes,
             "total_gb": round(self.total_bytes / (1024**3), 3),
             "used_gb": round(self.used_bytes / (1024**3), 3),
             "free_gb": round(self.free_bytes / (1024**3), 3),
         }
+        if include_paths:
+            data["target_path"] = self.target_path
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,9 +77,19 @@ class GpuSnapshot:
     used_vram_mb: int | None = None
     tool: str = "nvidia-smi"
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize snapshot."""
-        return asdict(self)
+    def to_dict(self, *, include_paths: bool = False) -> dict[str, Any]:
+        """Serialize snapshot without disclosing local executable or tessdata paths by default."""
+        data: dict[str, Any] = {
+            "found": self.found,
+            "version": self.version,
+            "languages": list(self.languages),
+            "has_deu": self.has_deu,
+            "has_eng": self.has_eng,
+        }
+        if include_paths:
+            data["executable"] = self.executable
+            data["tessdata_dir"] = self.tessdata_dir
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,9 +104,19 @@ class TesseractInfo:
     has_deu: bool = False
     has_eng: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize snapshot."""
-        return asdict(self)
+    def to_dict(self, *, include_paths: bool = False) -> dict[str, Any]:
+        """Serialize snapshot without disclosing local executable or tessdata paths by default."""
+        data: dict[str, Any] = {
+            "found": self.found,
+            "version": self.version,
+            "languages": list(self.languages),
+            "has_deu": self.has_deu,
+            "has_eng": self.has_eng,
+        }
+        if include_paths:
+            data["executable"] = self.executable
+            data["tessdata_dir"] = self.tessdata_dir
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,6 +484,80 @@ def collect_installed_package_licenses(python_exe: Path) -> list[dict[str, str]]
             }
         )
     return inventory
+
+
+def contains_local_path_disclosure(text: str) -> bool:
+    """Return True if text discloses a drive-rooted path, user profile directory, or file URI."""
+    if "file://" in text.lower():
+        return True
+    if _DRIVE_PATH_RE.search(text):
+        return True
+    if _UNIX_USER_PATH_RE.search(text):
+        return True
+    return False
+
+
+def assert_no_local_path_disclosure(payload: Any) -> None:
+    """Raise ValueError if any serialized field in `payload` leaks a local path or file URI."""
+    if isinstance(payload, str):
+        if contains_local_path_disclosure(payload):
+            raise ValueError("Tracked benchmark output must not contain local machine paths.")
+        return
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            assert_no_local_path_disclosure(str(k))
+            assert_no_local_path_disclosure(v)
+        return
+    if isinstance(payload, (list, tuple)):
+        for item in payload:
+            assert_no_local_path_disclosure(item)
+
+
+def evaluate_docling_licensing(
+    package_summary: dict[str, Any] | None,
+    model_weights: Sequence[dict[str, Any]] | None,
+    *,
+    expected_repos: Sequence[str] = EXPECTED_DOCLING_MODEL_REPOS,
+) -> dict[str, Any]:
+    """Fail closed unless both wheel packages and all expected model weights are permissive."""
+    reasons: list[str] = []
+    if not package_summary or int(package_summary.get("total_packages", 0)) == 0:
+        packages_clear = False
+        reasons.append("Docling package license inventory is missing or empty.")
+    elif not bool(package_summary.get("all_clear", False)):
+        packages_clear = False
+        reasons.append("One or more installed Docling packages require legal review.")
+    else:
+        packages_clear = True
+
+    weights_list = list(model_weights or [])
+    if not weights_list:
+        model_weights_clear = False
+        missing_repos = list(expected_repos)
+        reasons.append("Model weight license inventory is missing or empty.")
+    else:
+        by_repo = {str(m.get("repo_id", "")): m for m in weights_list}
+        missing_repos = [repo for repo in expected_repos if repo not in by_repo]
+        unresolved = [
+            str(m.get("repo_id", "unknown"))
+            for m in weights_list
+            if m.get("review_status") != "PERMISSIVE"
+        ]
+        model_weights_clear = len(missing_repos) == 0 and len(unresolved) == 0
+        if missing_repos:
+            reasons.append(
+                f"Missing expected model weight inventories: {', '.join(missing_repos)}."
+            )
+        if unresolved:
+            reasons.append(f"Unresolved or non-permissive model licenses: {', '.join(unresolved)}.")
+
+    return {
+        "packages_clear": packages_clear,
+        "model_weights_clear": model_weights_clear,
+        "overall_clear": packages_clear and model_weights_clear,
+        "missing_expected_models": missing_repos,
+        "reasons": reasons,
+    }
 
 
 def collect_host_environment_summary(repo_root: Path) -> dict[str, Any]:

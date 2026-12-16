@@ -155,14 +155,20 @@ class PyMuPDFTesseractBenchmarkAdapter:
         }
         return init_s
 
-    def convert_document(self, *, doc_id: str, pdf_path: Path) -> DocumentExtractionResult:
+    def convert_document(
+        self,
+        *,
+        doc_id: str,
+        pdf_path: Path,
+        expected_source_page_count: int | None = None,
+    ) -> DocumentExtractionResult:
         """Extract all pages of `pdf_path` into the shared normalized schema."""
         import pymupdf as fitz
 
         t0 = time.perf_counter()
         pages_out: list[ExtractedPage] = []
         failed_pages: list[int] = []
-        source_page_count = 0
+        source_page_count = int(expected_source_page_count) if expected_source_page_count else 0
 
         try:
             with fitz.open(pdf_path) as doc:

@@ -31,9 +31,9 @@ Two concrete operational blockers prevent approving or rejecting Docling today:
 | GPU | NVIDIA GeForce MX330 (`2048 MiB` VRAM) | `0 MiB` used; Docling pinned to CPU (`AcceleratorDevice.CPU`) |
 | Host Disk (`C:`) | `456.71 GB` total, `81.02 GB` – `81.53 GB` free | Repository + `.venv`: `0.140 GB` (`149,998,382` bytes) |
 | Storage Preflight | `PREFLIGHT_PASSED` | Projected total footprint `2.934 GB` (`<= 10 GB` budget; `>= 2 GB` free headroom) |
-| Tesseract OCR | `tesseract v5.4.0.20240606` | `C:\Program Files\Tesseract-OCR\tesseract.EXE`; `languages = ["eng", "osd"]`, **`has_deu = false`** |
+| Tesseract OCR | `tesseract v5.4.0.20240606` | System Tesseract binary; `languages = ["eng", "osd"]`, **`has_deu = false`** |
 
-**Tesseract Gap:** German OCR (`deu.traineddata`) is not installed under `C:\Program Files\Tesseract-OCR/tessdata/`. Both benchmark adapters log requested `deu+eng` and effective fallback `eng` without inventing German OCR results.
+**Tesseract Gap:** German OCR (`deu.traineddata`) is not installed in the system `tessdata/` directory. Both benchmark adapters log requested `deu+eng` and effective fallback `eng` without inventing German OCR results.
 
 ---
 
@@ -45,8 +45,8 @@ Repository inspection confirmed:
 - Therefore, **`dataset.ready = false`** and **`dataset.status = "NOT_RUN"`**.
 
 No synthetic PDFs were substituted for real German/English university examination regulations (`Studien- und Prüfungsordnungen`) or for the 80-page runtime gate. Reproducible manifest and annotation templates are provided at:
-- [manifest.template.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/docs/benchmarks/manifest.template.json) (validated by [manifest.schema.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/scripts/benchmarks/pdf_extraction/manifest.schema.json))
-- [gold_annotations.template.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/docs/benchmarks/gold_annotations.template.json) (validated by [annotation.schema.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/scripts/benchmarks/pdf_extraction/annotation.schema.json))
+- [manifest.template.json](./manifest.template.json) (validated by [manifest.schema.json](../../scripts/benchmarks/pdf_extraction/manifest.schema.json))
+- [gold_annotations.template.json](./gold_annotations.template.json) (validated by [annotation.schema.json](../../scripts/benchmarks/pdf_extraction/annotation.schema.json))
 
 **Required target dataset before re-running live:** `>= 5` representative PDFs across all 5 categories (`digital_text`, `scanned`, `mixed`, `table_heavy`, `complex_layout`), `>= 80` total pages including one single `>= 80`-page regulation PDF (`is_runtime_gate_80p = true`), `>= 20` visual-inspection annotated pages (single-column + multi-column), and `>= 3` annotated tables (including multi-line headers and merged cells).
 
@@ -57,14 +57,30 @@ No synthetic PDFs were substituted for real German/English university examinatio
 Both pipelines run in separate subprocesses backed by isolated Python 3.11 virtual environments outside the repository (`%LOCALAPPDATA%\studyreg-benchmark\envs\` and `%LOCALAPPDATA%\studyreg-benchmark\cache\`) and output identical normalized JSON schemas (`DocumentExtractionResult` with `ExtractedPage`, `TextBlock`, `ExtractedTable`, `ExtractedFigure`) into local scratch storage (never committed):
 
 - **Baseline (`pymupdf`):** PyMuPDF (`fitz` / `pymupdf==2.2`) native block extraction + `page.find_tables()`, routing scanned/low-text pages (`< 40` alphanumeric characters + images) to Tesseract OCR CLI (`300 DPI`, requested `deu+eng`).
-- **Candidate (`docling`):** `DocumentConverter` configured offline/CPU-only (`AcceleratorDevice.CPU`, `num_threads=4`, `do_ocr=True`, `do_table_structure=True`, `TableStructureOptions(mode=FAST)`, VLM disabled, Tesseract CLI OCR requested `deu+eng`).
-- **Security & Git hygiene:** Neither extracted document text nor raw table cell bodies are written to `docs/benchmarks/`. Manifest `doc_id` entries use opaque IDs (`^DOC-[A-Z]{2}-[0-9]{2,4}$`), and local relative paths are blocked from escaping `STUDYREG_BENCHMARK_DATA_DIR`.
+- **Candidate (`docling`):** `DocumentConverter` configured offline/CPU-only (`AcceleratorDevice.CPU`, `num_threads=4`, `do_ocr=True`, `do_table_structure=True`, `TableStructureOptions(mode=FAST)`, VLM disabled, Tesseract CLI OCR requested `deu+eng`). Per-page `ocr_used` is derived from Docling cell provenance (`TextCell.from_ocr`) and reported as `None` when unambiguous page attribution is unavailable, rather than assuming `True`.
+- **Independent Source Page Verification:** Source PDF page counts are measured independently (`pymupdf` / `pypdfium2`) before dataset verification and passed into conversion; Docling output cannot overwrite source page counts or select the 80-page runtime gate document solely from manifest flags. Items without valid source-page provenance are counted as warnings and excluded rather than defaulted to page `1`, and `PARTIAL_SUCCESS` conversions cannot report `100%` coverage silently.
+- **Security & Git hygiene:** Neither extracted document text nor raw table cell bodies nor local filesystem paths are written to `docs/benchmarks/`. Manifest `doc_id` entries use opaque IDs (`^DOC-[A-Z]{2}-[0-9]{2,4}$`), and `assert_no_local_path_disclosure()` blocks any tracked output containing drive-rooted paths or file-scheme URIs.
+
+### 4.1 Hardened Metric & Gate Definitions
+
+- **Reading-Order Pairwise Accuracy (`evaluate_reading_order`):**
+  - *Previous definition:* computed concordant pairs divided only by matched pairs (`len(matched) * (len(matched) - 1) / 2`), allowing heavy text omission to retain a `1.0` score.
+  - *Corrected definition:* computes concordant pairs divided by the full expected pair denominator `N * (N - 1) / 2` across all `N` expected blocks (`1:1` alignment; missing blocks contribute `0` concordant pairs, and extra duplicate blocks are tracked separately and cannot raise the score). Gate 1 uses this omission-sensitive metric alongside separate `block_recall`, `block_precision`, `missing_blocks`, and `duplicated_blocks`.
+- **Table Detection & Cell F1 (`evaluate_tables`):**
+  - *Previous definition:* summed predicted cells only from matched gold tables, ignoring extra unrelated or duplicate predicted tables.
+  - *Corrected definition:* assigns gold and predicted tables `1:1` deterministically per inspected page, reports both `detection_recall` and `detection_precision`, counts unmatched predicted tables (`false_positive_tables`) and all of their cells (`unmatched_predicted_cells`) as false positives in `cell_precision` / `cell_f1`, and counts missing gold tables and cells as false negatives.
+- **80-Page End-to-End Runtime Gate (`gate_5_runtime_80p_le_180s`):**
+  - *Previous definition:* evaluated `conversion_seconds` only, excluding adapter initialization.
+  - *Corrected definition:* reports `init_seconds` separately (excluding initial network model downloads), diagnostic `gate_80p_conversion_median_seconds`, cold startup + conversion (`gate_80p_cold_end_to_end_seconds`), and warm startup + conversion (`gate_80p_warm_end_to_end_seconds`), requiring **both** cold and warm end-to-end timings to satisfy `<= 180.0 s`.
+- **Fail-Closed License Gate (`gate_8_licensing_clear`) & Annotation Integrity:**
+  - *Previous / Corrected license check:* evaluates Python wheel licenses and cached Hugging Face model-weight licenses (`docling-project/docling-layout-heron`, `docling-project/docling-models`) separately via `evaluate_docling_licensing()` and fails closed whenever package inventory, model inventory, or expected model licenses are missing, unknown, AGPL/GPL, or weak-copyleft (`MPL-2.0`).
+  - *Annotation validation:* requires unique `(doc_id, page_number)` and `(doc_id, page_number, table_id)` keys, valid cell/span bounds without duplicates or overlaps, cross-manifest `doc_id` existence, verified source-page range checks, and distinct page (`>= 20`) / table (`>= 3`) counts.
 
 ---
 
 ## 5. Quality Evaluation (`NOT_RUN`)
 
-All corpus quality metrics remain `null` / `NOT_RUN` pending local corpus placement (documented cleanly in [benchmark_results.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/docs/benchmarks/benchmark_results.json)):
+All corpus quality metrics remain `null` / `NOT_RUN` pending local corpus placement (documented cleanly in [benchmark_results.json](./benchmark_results.json)):
 
 | Metric Group | Metric | Baseline (PyMuPDF + Tesseract) | Candidate (Docling CPU) | Delta | Adoption Gate |
 | --- | --- | --- | --- | --- | --- |
@@ -143,11 +159,11 @@ Audited directly from installed wheel metadata (`importlib.metadata`) and cached
 
 ## 9. How to Re-Run Once Corpus & German OCR Data Are Present
 
-1. Install German Tesseract data (`deu.traineddata`) into `C:\Program Files\Tesseract-OCR\tessdata\` and verify `tesseract --list-langs` lists `deu` and `eng`.
-2. Prepare a local dataset folder outside Git (e.g., `%LOCALAPPDATA%\studyreg-benchmark\dataset\`) containing:
+1. Install German Tesseract data (`deu.traineddata`) into the system Tesseract `tessdata/` directory and verify `tesseract --list-langs` lists `deu` and `eng`.
+2. Prepare a local dataset folder outside Git (for example inside `%LOCALAPPDATA%\studyreg-benchmark\dataset\`) containing:
    - The local SPO PDFs
-   - `manifest.json` following [manifest.template.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/docs/benchmarks/manifest.template.json)
-   - `gold_annotations.json` following [gold_annotations.template.json](file:///C:/Users/avyay/Documents/code%20folder/StudyReg%20AI/docs/benchmarks/gold_annotations.template.json)
+   - `manifest.json` following [manifest.template.json](./manifest.template.json)
+   - `gold_annotations.json` following [gold_annotations.template.json](./gold_annotations.template.json)
 3. Set `STUDYREG_BENCHMARK_DATA_DIR` to that folder and run the full benchmark:
 
 ```powershell

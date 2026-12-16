@@ -232,7 +232,7 @@ class ExtractedPage:
     blocks: list[TextBlock] = field(default_factory=list)
     tables: list[ExtractedTable] = field(default_factory=list)
     figures: list[ExtractedFigure] = field(default_factory=list)
-    ocr_used: bool = False
+    ocr_used: bool | None = None
     warnings: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -264,7 +264,7 @@ class ExtractedPage:
             blocks=[TextBlock.from_dict(b) for b in data.get("blocks", [])],
             tables=[ExtractedTable.from_dict(t) for t in data.get("tables", [])],
             figures=[ExtractedFigure.from_dict(f) for f in data.get("figures", [])],
-            ocr_used=bool(data.get("ocr_used", False)),
+            ocr_used=(data.get("ocr_used") if isinstance(data.get("ocr_used"), bool) else None),
             warnings=[str(w) for w in data.get("warnings", [])],
         )
 

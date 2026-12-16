@@ -86,6 +86,22 @@ class _ResourceMonitor:
             self.peak_vram_used_mb = gpu_end.used_vram_mb
 
 
+def _inspect_source_page_count(backend: str, pdf_path: Path) -> int:
+    """Independently measure source PDF page count outside parser output objects."""
+    if backend == "pymupdf":
+        import pymupdf as fitz
+
+        with fitz.open(pdf_path) as doc:
+            return int(doc.page_count)
+    import pypdfium2
+
+    pdf = pypdfium2.PdfDocument(str(pdf_path))
+    try:
+        return int(len(pdf))
+    finally:
+        pdf.close()
+
+
 def _build_adapter(backend: str, *, cpu_threads: int, artifacts_path: Path | None) -> Any:
     if backend == "pymupdf":
         from scripts.benchmarks.pdf_extraction.adapters.pymupdf_tesseract import (
@@ -113,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Execute isolated PDF extraction benchmark worker."
     )
     parser.add_argument("--backend", choices=["pymupdf", "docling"], required=True)
-    parser.add_argument("--mode", choices=["init-only", "benchmark"], required=True)
+    parser.add_argument(
+        "--mode",
+        choices=["init-only", "benchmark", "inspect-pages"],
+        required=True,
+    )
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--extractions-out", type=Path)
@@ -134,6 +154,18 @@ def main(argv: list[str] | None = None) -> int:
         args.scratch_dir.mkdir(parents=True, exist_ok=True)
         os.environ["TMP"] = str(args.scratch_dir)
         os.environ["TEMP"] = str(args.scratch_dir)
+
+    if args.mode == "inspect-pages":
+        if args.manifest is None or args.data_dir is None:
+            raise ValueError("--manifest and --data-dir are required for --mode inspect-pages.")
+        manifest = DatasetManifest.load(args.manifest)
+        counts: dict[str, int] = {}
+        for doc in manifest.documents:
+            pdf_path = (args.data_dir / doc.local_relpath).resolve()
+            counts[doc.doc_id] = _inspect_source_page_count(args.backend, pdf_path)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps({"page_counts": counts}, indent=2), encoding="utf-8")
+        return 0
 
     disk_before = inspect_disk_usage(args.output.parent)
     adapter = _build_adapter(
@@ -158,30 +190,43 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--manifest and --data-dir are required for --mode benchmark.")
             manifest = DatasetManifest.load(args.manifest)
             runs_summary: list[dict[str, Any]] = []
-            gate_80p_runs: list[float] = []
+            gate_80p_doc_ids: list[str] = []
+            gate_80p_rep_totals: list[float] = []
             last_extractions: dict[str, dict[str, Any]] = {}
+
+            actual_counts: dict[str, int] = {}
+            for doc in manifest.documents:
+                pdf_path = (args.data_dir / doc.local_relpath).resolve()
+                cnt = _inspect_source_page_count(args.backend, pdf_path)
+                actual_counts[doc.doc_id] = cnt
+                if cnt >= 80:
+                    gate_80p_doc_ids.append(doc.doc_id)
 
             for rep in range(1, max(1, args.repetitions) + 1):
                 rep_doc_times: dict[str, float] = {}
+                rep_80p_total = 0.0
                 rep_start = time.perf_counter()
                 for doc in manifest.documents:
                     pdf_path = (args.data_dir / doc.local_relpath).resolve()
-                    res = adapter.convert_document(doc_id=doc.doc_id, pdf_path=pdf_path)
+                    res = adapter.convert_document(
+                        doc_id=doc.doc_id,
+                        pdf_path=pdf_path,
+                        expected_source_page_count=actual_counts[doc.doc_id],
+                    )
                     rep_doc_times[doc.doc_id] = round(res.conversion_seconds, 4)
-                    if doc.is_runtime_gate_80p or doc.page_count >= 80:
-                        gate_80p_runs.append(res.conversion_seconds)
+                    if doc.doc_id in gate_80p_doc_ids:
+                        rep_80p_total += res.conversion_seconds
                     if rep == 1:
                         last_extractions[doc.doc_id] = res.to_dict()
                 rep_total = time.perf_counter() - rep_start
+                if gate_80p_doc_ids:
+                    gate_80p_rep_totals.append(rep_80p_total)
                 runs_summary.append(
                     {
                         "repetition": rep,
                         "cold_run": rep == 1,
-                        "warm_conversion_seconds": round(rep_total, 4),
-                        "cold_total_with_init_seconds": round(
-                            (init_seconds + rep_total) if rep == 1 else rep_total,
-                            4,
-                        ),
+                        "conversion_only_seconds": round(rep_total, 4),
+                        "end_to_end_with_init_seconds": round(init_seconds + rep_total, 4),
                         "doc_seconds": rep_doc_times,
                     }
                 )
@@ -194,13 +239,36 @@ def main(argv: list[str] | None = None) -> int:
                         encoding="utf-8",
                     )
 
-            warm_totals = [r["warm_conversion_seconds"] for r in runs_summary]
+            conv_totals = [r["conversion_only_seconds"] for r in runs_summary]
             payload["runs"] = runs_summary
-            payload["warm_median_seconds"] = round(statistics.median(warm_totals), 4)
-            payload["gate_80p_runs_seconds"] = [round(x, 4) for x in gate_80p_runs]
-            payload["gate_80p_median_seconds"] = (
-                round(statistics.median(gate_80p_runs), 4) if gate_80p_runs else None
-            )
+            payload["model_download_seconds"] = None
+            payload["warm_init_seconds"] = round(init_seconds, 4)
+            payload["warm_median_seconds"] = round(statistics.median(conv_totals), 4)
+            payload["gate_80p_doc_ids"] = gate_80p_doc_ids
+            payload["gate_80p_conversion_runs_seconds"] = [round(x, 4) for x in gate_80p_rep_totals]
+            if gate_80p_rep_totals:
+                cold_conv = gate_80p_rep_totals[0]
+                warm_conv_pool = (
+                    gate_80p_rep_totals[1:] if len(gate_80p_rep_totals) > 1 else gate_80p_rep_totals
+                )
+                warm_conv_med = statistics.median(warm_conv_pool)
+                cold_e2e = init_seconds + cold_conv
+                warm_e2e = init_seconds + warm_conv_med
+                payload["gate_80p_conversion_median_seconds"] = round(
+                    statistics.median(gate_80p_rep_totals), 4
+                )
+                payload["gate_80p_cold_conversion_seconds"] = round(cold_conv, 4)
+                payload["gate_80p_warm_conversion_median_seconds"] = round(warm_conv_med, 4)
+                payload["gate_80p_cold_end_to_end_seconds"] = round(cold_e2e, 4)
+                payload["gate_80p_warm_end_to_end_seconds"] = round(warm_e2e, 4)
+                payload["gate_80p_median_seconds"] = round(max(cold_e2e, warm_e2e), 4)
+            else:
+                payload["gate_80p_conversion_median_seconds"] = None
+                payload["gate_80p_cold_conversion_seconds"] = None
+                payload["gate_80p_warm_conversion_median_seconds"] = None
+                payload["gate_80p_cold_end_to_end_seconds"] = None
+                payload["gate_80p_warm_end_to_end_seconds"] = None
+                payload["gate_80p_median_seconds"] = None
 
     disk_after = inspect_disk_usage(args.output.parent)
     payload["resources"] = {

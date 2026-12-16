@@ -132,13 +132,15 @@ def compute_block_recall_precision(
 
 @dataclass(frozen=True, slots=True)
 class ReadingOrderMetrics:
-    """Reading-order fidelity summary for one page or group of pages."""
+    """Omission-sensitive reading-order summary over the full expected-pair denominator."""
 
     pairwise_accuracy: float
     correctly_ordered_pct: float
     missing_blocks: int
     duplicated_blocks: int
     expected_block_count: int
+    concordant_pairs: int = 0
+    total_expected_pairs: int = 0
 
 
 def evaluate_reading_order(
@@ -147,7 +149,13 @@ def evaluate_reading_order(
     *,
     similarity_threshold: float = 0.75,
 ) -> ReadingOrderMetrics:
-    """Compare expected block order against extracted sequence, tracking drops and duplicates."""
+    """Evaluate reading order over the full `N*(N-1)/2` expected block-pair denominator.
+
+    Each expected block aligns at most once (1:1) to an extracted block; omitted blocks remain
+    unmatched (`None`), so missing pairs count against the full expected denominator rather than
+    being excluded. Extra duplicate extracted blocks increment `duplicated_blocks` and cannot match
+    additional expected blocks or raise `pairwise_accuracy`.
+    """
     n_exp = len(expected_blocks)
     if n_exp == 0:
         return ReadingOrderMetrics(
@@ -156,12 +164,14 @@ def evaluate_reading_order(
             missing_blocks=0,
             duplicated_blocks=0,
             expected_block_count=0,
+            concordant_pairs=0,
+            total_expected_pairs=0,
         )
 
-    matched_positions: list[int] = []
+    aligned_positions: list[int | None] = [None] * n_exp
     used_ext: set[int] = set()
     missing = 0
-    for exp in expected_blocks:
+    for exp_idx, exp in enumerate(expected_blocks):
         best_idx = -1
         best_score = 0.0
         for idx, ext in enumerate(extracted_blocks):
@@ -173,7 +183,7 @@ def evaluate_reading_order(
                 best_idx = idx
         if best_idx >= 0:
             used_ext.add(best_idx)
-            matched_positions.append(best_idx)
+            aligned_positions[exp_idx] = best_idx
         else:
             missing += 1
 
@@ -185,20 +195,25 @@ def evaluate_reading_order(
         if any(_similarity(exp, ext) >= similarity_threshold for exp in expected_blocks):
             duplicated += 1
 
-    # Pairwise concordance over aligned positions.
-    if len(matched_positions) >= 2:
-        concordant = 0
+    matched_positions = [pos for pos in aligned_positions if pos is not None]
+
+    # Full expected-pair denominator: any pair with a missing block contributes 0 concordant pairs.
+    if n_exp == 1:
         total_pairs = 0
-        for i in range(len(matched_positions)):
-            for j in range(i + 1, len(matched_positions)):
-                total_pairs += 1
-                if matched_positions[i] < matched_positions[j]:
+        concordant = 1 if aligned_positions[0] is not None else 0
+        pairwise = 1.0 if aligned_positions[0] is not None else 0.0
+    else:
+        total_pairs = n_exp * (n_exp - 1) // 2
+        concordant = 0
+        for i in range(n_exp):
+            pos_i = aligned_positions[i]
+            if pos_i is None:
+                continue
+            for j in range(i + 1, n_exp):
+                pos_j = aligned_positions[j]
+                if pos_j is not None and pos_i < pos_j:
                     concordant += 1
         pairwise = concordant / total_pairs
-    elif len(matched_positions) == 1 and n_exp == 1:
-        pairwise = 1.0
-    else:
-        pairwise = 0.0
 
     # Longest increasing subsequence over matched indices relative to total expected blocks.
     lis_tails: list[int] = []
@@ -216,6 +231,8 @@ def evaluate_reading_order(
         missing_blocks=missing,
         duplicated_blocks=duplicated,
         expected_block_count=n_exp,
+        concordant_pairs=concordant,
+        total_expected_pairs=total_pairs,
     )
 
 
@@ -224,6 +241,7 @@ class TableEvalMetrics:
     """Table detection, structural accuracy, cell F1, and header-association metrics."""
 
     detection_recall: float
+    detection_precision: float
     row_col_count_accuracy: float
     cell_precision: float
     cell_recall: float
@@ -232,6 +250,8 @@ class TableEvalMetrics:
     merged_multiline_preservation: float
     header_association_accuracy: float
     table_count_evaluated: int
+    false_positive_tables: int = 0
+    unmatched_predicted_cells: int = 0
 
 
 def _table_cell_map(
@@ -329,20 +349,15 @@ def _score_table_pair(
 def evaluate_tables(
     gold_tables: Sequence[dict[str, Any]],
     extractions_by_doc: dict[str, DocumentExtractionResult],
+    *,
+    annotated_pages: set[tuple[str, int]] | None = None,
 ) -> TableEvalMetrics:
-    """Evaluate all gold annotated tables against extracted normalized tables."""
-    if not gold_tables:
-        return TableEvalMetrics(
-            detection_recall=0.0,
-            row_col_count_accuracy=0.0,
-            cell_precision=0.0,
-            cell_recall=0.0,
-            cell_f1=0.0,
-            structure_exact_match_rate=0.0,
-            merged_multiline_preservation=0.0,
-            header_association_accuracy=0.0,
-            table_count_evaluated=0,
-        )
+    """Evaluate gold tables vs extracted tables 1:1, accounting for all unmatched FPs."""
+    in_scope_pages: set[tuple[str, int]] | None = None
+    if annotated_pages is not None:
+        in_scope_pages = set(annotated_pages) | {
+            (str(g["doc_id"]), int(g["page_number"])) for g in gold_tables
+        }
 
     detected = 0
     dim_matches = 0
@@ -355,34 +370,71 @@ def evaluate_tables(
     tot_assoc_ok = 0
     tot_assoc = 0
 
-    used_pred_tables: set[tuple[str, int, str]] = set()
+    matched_gold: dict[
+        int, tuple[ExtractedTable, tuple[int, int, int, bool, int, int, int, int]]
+    ] = {}
+    used_pred_keys: set[tuple[str, int, int]] = set()
 
-    for gold in gold_tables:
+    # Deterministic 1:1 global best-match assignment per `(doc_id, page_number)`.
+    candidate_links: list[
+        tuple[
+            int,
+            int,
+            int,
+            int,
+            int,
+            str,
+            int,
+            int,
+            ExtractedTable,
+            tuple[int, int, int, bool, int, int, int, int],
+        ]
+    ] = []
+    for g_idx, gold in enumerate(gold_tables):
         doc_id = str(gold["doc_id"])
         page_num = int(gold["page_number"])
         doc_res = extractions_by_doc.get(doc_id)
-        candidates: list[ExtractedTable] = []
-        if doc_res is not None:
-            for page in doc_res.pages:
-                if page.page_number == page_num:
-                    candidates = [
-                        t
-                        for t in page.tables
-                        if (doc_id, page_num, t.table_id) not in used_pred_tables
-                    ]
-                    break
+        if doc_res is None or doc_res.error:
+            continue
+        for page in doc_res.pages:
+            if page.page_number != page_num:
+                continue
+            for p_idx, cand in enumerate(page.tables):
+                stats = _score_table_pair(gold, cand)
+                if stats[0] <= 0:
+                    continue
+                exact_dims = int(
+                    cand.num_rows == int(gold["num_rows"])
+                    and cand.num_cols == int(gold["num_cols"])
+                )
+                candidate_links.append(
+                    (
+                        stats[0],
+                        exact_dims,
+                        -g_idx,
+                        -p_idx,
+                        g_idx,
+                        doc_id,
+                        page_num,
+                        p_idx,
+                        cand,
+                        stats,
+                    )
+                )
+            break
 
-        best_pred: ExtractedTable | None = None
-        best_stats: tuple[int, int, int, bool, int, int, int, int] | None = None
-        for cand in candidates:
-            stats = _score_table_pair(gold, cand)
-            if best_stats is None or stats[0] > best_stats[0]:
-                best_stats = stats
-                best_pred = cand
+    candidate_links.sort(key=lambda row: row[:4], reverse=True)
+    for _, _, _, _, g_idx, doc_id, page_num, p_idx, cand, stats in candidate_links:
+        pred_key = (doc_id, page_num, p_idx)
+        if g_idx in matched_gold or pred_key in used_pred_keys:
+            continue
+        matched_gold[g_idx] = (cand, stats)
+        used_pred_keys.add(pred_key)
 
-        gold_cell_count = len(gold.get("cells", []))
-        if best_pred is None or best_stats is None or best_stats[0] == 0:
-            tot_gold_cells += gold_cell_count
+    for g_idx, gold in enumerate(gold_tables):
+        if g_idx not in matched_gold:
+            gold_cells = _table_cell_map(gold.get("cells", []))
+            tot_gold_cells += len(gold_cells)
             tot_special += sum(
                 1
                 for c in gold.get("cells", [])
@@ -393,13 +445,13 @@ def evaluate_tables(
             tot_assoc += len(gold.get("header_associations", []))
             continue
 
-        used_pred_tables.add((doc_id, page_num, best_pred.table_id))
+        best_pred, stats = matched_gold[g_idx]
         detected += 1
         if best_pred.num_rows == int(gold["num_rows"]) and best_pred.num_cols == int(
             gold["num_cols"]
         ):
             dim_matches += 1
-        tp, g_cnt, p_cnt, exact_struct, sp_ok, sp_tot, as_ok, as_tot = best_stats
+        tp, g_cnt, p_cnt, exact_struct, sp_ok, sp_tot, as_ok, as_tot = stats
         tot_tp += tp
         tot_gold_cells += g_cnt
         tot_pred_cells += p_cnt
@@ -410,21 +462,66 @@ def evaluate_tables(
         tot_assoc_ok += as_ok
         tot_assoc += as_tot
 
+    # Count every unmatched predicted table and all of its cells as false positives.
+    false_positive_tables = 0
+    unmatched_predicted_cells = 0
+    for doc_id in sorted(extractions_by_doc):
+        doc_res = extractions_by_doc[doc_id]
+        if doc_res.error:
+            continue
+        for page in doc_res.pages:
+            if in_scope_pages is not None and (doc_id, page.page_number) not in in_scope_pages:
+                continue
+            for p_idx, pred_tbl in enumerate(page.tables):
+                if (doc_id, page.page_number, p_idx) in used_pred_keys:
+                    continue
+                false_positive_tables += 1
+                unique_cells = {(c.row, c.col) for c in pred_tbl.cells}
+                fp_cells = len(unique_cells)
+                unmatched_predicted_cells += fp_cells
+                tot_pred_cells += fp_cells
+
     n_tables = len(gold_tables)
+    total_pred_tables = detected + false_positive_tables
+    if n_tables == 0 and total_pred_tables == 0:
+        return TableEvalMetrics(
+            detection_recall=1.0,
+            detection_precision=1.0,
+            row_col_count_accuracy=1.0,
+            cell_precision=1.0,
+            cell_recall=1.0,
+            cell_f1=1.0,
+            structure_exact_match_rate=1.0,
+            merged_multiline_preservation=1.0,
+            header_association_accuracy=1.0,
+            table_count_evaluated=0,
+            false_positive_tables=0,
+            unmatched_predicted_cells=0,
+        )
+
     prec = tot_tp / tot_pred_cells if tot_pred_cells > 0 else 0.0
     rec = tot_tp / tot_gold_cells if tot_gold_cells > 0 else 0.0
     f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+    det_rec = detected / n_tables if n_tables > 0 else 0.0
+    det_prec = detected / total_pred_tables if total_pred_tables > 0 else 0.0
 
     return TableEvalMetrics(
-        detection_recall=detected / n_tables,
-        row_col_count_accuracy=dim_matches / n_tables,
+        detection_recall=det_rec,
+        detection_precision=det_prec,
+        row_col_count_accuracy=dim_matches / n_tables if n_tables > 0 else 0.0,
         cell_precision=prec,
         cell_recall=rec,
         cell_f1=f1,
-        structure_exact_match_rate=struct_matches / n_tables,
-        merged_multiline_preservation=(tot_special_ok / tot_special if tot_special > 0 else 1.0),
-        header_association_accuracy=(tot_assoc_ok / tot_assoc if tot_assoc > 0 else 1.0),
+        structure_exact_match_rate=struct_matches / n_tables if n_tables > 0 else 0.0,
+        merged_multiline_preservation=(
+            tot_special_ok / tot_special if tot_special > 0 else (1.0 if n_tables > 0 else 0.0)
+        ),
+        header_association_accuracy=(
+            tot_assoc_ok / tot_assoc if tot_assoc > 0 else (1.0 if n_tables > 0 else 0.0)
+        ),
         table_count_evaluated=n_tables,
+        false_positive_tables=false_positive_tables,
+        unmatched_predicted_cells=unmatched_predicted_cells,
     )
 
 
@@ -528,7 +625,12 @@ def evaluate_backend_quality(
                 if _normalize_whitespace(str(cap)) in _normalize_whitespace(pred_caps):
                     fig_captions_matched += 1
 
-    table_metrics = evaluate_tables(annotations.tables, by_doc)
+    annotated_page_keys = {(str(p["doc_id"]), int(p["page_number"])) for p in annotations.pages}
+    table_metrics = evaluate_tables(
+        annotations.tables,
+        by_doc,
+        annotated_pages=annotated_page_keys,
+    )
     all_pairwise = single_pairwise + multi_pairwise
     all_ordered = single_ordered + multi_ordered
     mean_native_wer = statistics.mean(native_wers) if native_wers else None
@@ -646,8 +748,36 @@ def evaluate_adoption_gates(
         and cov["missing_pages_count"] == 0
     )
 
-    rt_80 = candidate_runtime.get("gate_80p_median_seconds")
-    gate_5 = rt_80 is not None and rt_80 <= MAX_80_PAGE_RUNTIME_SECONDS
+    init_s = candidate_runtime.get("init_seconds")
+    cold_init_s = candidate_runtime.get("cold_init_seconds", init_s)
+    warm_init_s = candidate_runtime.get("warm_init_seconds", init_s)
+    conv_med = candidate_runtime.get(
+        "gate_80p_conversion_median_seconds",
+        candidate_runtime.get("gate_80p_median_seconds")
+        if "init_seconds" not in candidate_runtime
+        else None,
+    )
+    cold_conv = candidate_runtime.get("gate_80p_cold_conversion_seconds", conv_med)
+    warm_conv = candidate_runtime.get("gate_80p_warm_conversion_median_seconds", conv_med)
+
+    cold_e2e = candidate_runtime.get("gate_80p_cold_end_to_end_seconds")
+    if cold_e2e is None and cold_init_s is not None and cold_conv is not None:
+        cold_e2e = float(cold_init_s) + float(cold_conv)
+
+    warm_e2e = candidate_runtime.get("gate_80p_warm_end_to_end_seconds")
+    if warm_e2e is None and warm_init_s is not None and warm_conv is not None:
+        warm_e2e = float(warm_init_s) + float(warm_conv)
+
+    worst_e2e: float | None = None
+    if cold_e2e is not None and warm_e2e is not None:
+        worst_e2e = max(float(cold_e2e), float(warm_e2e))
+
+    gate_5 = (
+        cold_e2e is not None
+        and warm_e2e is not None
+        and float(cold_e2e) <= MAX_80_PAGE_RUNTIME_SECONDS
+        and float(warm_e2e) <= MAX_80_PAGE_RUNTIME_SECONDS
+    )
 
     min_avail_ram = candidate_resources.get("min_system_avail_ram_bytes")
     gate_6 = min_avail_ram is not None and min_avail_ram >= MIN_AVAILABLE_RAM_BYTES
@@ -690,7 +820,11 @@ def evaluate_adoption_gates(
         },
         "gate_5_runtime_80p_le_180s": {
             "passed": gate_5,
-            "median_seconds": rt_80,
+            "init_seconds": init_s,
+            "conversion_median_seconds": conv_med,
+            "cold_end_to_end_seconds": cold_e2e,
+            "warm_end_to_end_seconds": warm_e2e,
+            "median_seconds": worst_e2e,
             "threshold_seconds": MAX_80_PAGE_RUNTIME_SECONDS,
         },
         "gate_6_ram_headroom_ge_4gb": {

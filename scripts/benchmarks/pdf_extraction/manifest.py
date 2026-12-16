@@ -147,18 +147,127 @@ class GoldAnnotations:
         tables = raw.get("tables", [])
         if not isinstance(pages, list) or not isinstance(tables, list):
             raise ManifestValidationError("Annotations pages and tables must be lists.")
+
+        seen_pages: set[tuple[str, int]] = set()
         for p in pages:
-            if not DOC_ID_PATTERN.fullmatch(str(p.get("doc_id", ""))):
+            doc_id = str(p.get("doc_id", ""))
+            if not DOC_ID_PATTERN.fullmatch(doc_id):
                 raise ManifestValidationError("Invalid doc_id in annotated page.")
-            if int(p.get("page_number", 0)) < 1:
-                raise ManifestValidationError("Annotated page_number must be >= 1.")
+            raw_pno = p.get("page_number")
+            if isinstance(raw_pno, bool) or not isinstance(raw_pno, int) or raw_pno < 1:
+                raise ManifestValidationError("Annotated page_number must be an integer >= 1.")
+            page_key = (doc_id, raw_pno)
+            if page_key in seen_pages:
+                raise ManifestValidationError(
+                    f"Duplicate page annotation for {doc_id} page {raw_pno}."
+                )
+            seen_pages.add(page_key)
             if p.get("layout_type") not in ALLOWED_LAYOUT_TYPES:
                 raise ManifestValidationError("Invalid layout_type in annotated page.")
+            if "expected_blocks" in p:
+                blocks = p.get("expected_blocks")
+                if not isinstance(blocks, list):
+                    raise ManifestValidationError("expected_blocks must be a list.")
+                for blk in blocks:
+                    if not isinstance(blk, dict) or not str(blk.get("text", "")).strip():
+                        raise ManifestValidationError(
+                            "Each expected_blocks entry must define non-empty text."
+                        )
+
+        seen_tables: set[tuple[str, int, str]] = set()
         for t in tables:
-            if not DOC_ID_PATTERN.fullmatch(str(t.get("doc_id", ""))):
+            doc_id = str(t.get("doc_id", ""))
+            if not DOC_ID_PATTERN.fullmatch(doc_id):
                 raise ManifestValidationError("Invalid doc_id in annotated table.")
-            if int(t.get("num_rows", 0)) < 1 or int(t.get("num_cols", 0)) < 1:
-                raise ManifestValidationError("Annotated table dimensions must be >= 1.")
+            raw_pno = t.get("page_number")
+            if isinstance(raw_pno, bool) or not isinstance(raw_pno, int) or raw_pno < 1:
+                raise ManifestValidationError("Annotated table page_number must be >= 1.")
+            table_id = t.get("table_id")
+            if not isinstance(table_id, str) or not table_id.strip():
+                raise ManifestValidationError(
+                    f"Annotated table on {doc_id} page {raw_pno} requires non-empty table_id."
+                )
+            tbl_key = (doc_id, raw_pno, table_id.strip())
+            if tbl_key in seen_tables:
+                raise ManifestValidationError(
+                    f"Duplicate annotated table identity {doc_id} page {raw_pno} ({table_id})."
+                )
+            seen_tables.add(tbl_key)
+
+            num_rows = t.get("num_rows")
+            num_cols = t.get("num_cols")
+            if (
+                isinstance(num_rows, bool)
+                or not isinstance(num_rows, int)
+                or num_rows < 1
+                or isinstance(num_cols, bool)
+                or not isinstance(num_cols, int)
+                or num_cols < 1
+            ):
+                raise ManifestValidationError("Annotated table dimensions must be integers >= 1.")
+
+            cells = t.get("cells")
+            if not isinstance(cells, list) or not cells:
+                raise ManifestValidationError("Annotated table must include non-empty cells list.")
+            seen_coords: set[tuple[int, int]] = set()
+            occupied_grid: set[tuple[int, int]] = set()
+            for cell in cells:
+                if not isinstance(cell, dict):
+                    raise ManifestValidationError("Each annotated cell must be an object.")
+                r = cell.get("row")
+                c = cell.get("col")
+                rs = cell.get("row_span", 1)
+                cs = cell.get("col_span", 1)
+                if (
+                    isinstance(r, bool)
+                    or not isinstance(r, int)
+                    or isinstance(c, bool)
+                    or not isinstance(c, int)
+                    or r < 0
+                    or c < 0
+                    or r >= num_rows
+                    or c >= num_cols
+                ):
+                    raise ManifestValidationError(
+                        f"Cell coordinate ({r}, {c}) out of bounds for {num_rows}x{num_cols} table."
+                    )
+                if (
+                    isinstance(rs, bool)
+                    or not isinstance(rs, int)
+                    or isinstance(cs, bool)
+                    or not isinstance(cs, int)
+                    or rs < 1
+                    or cs < 1
+                    or r + rs > num_rows
+                    or c + cs > num_cols
+                ):
+                    raise ManifestValidationError(
+                        f"Invalid cell span ({rs}, {cs}) at ({r}, {c}) in {num_rows}x{num_cols}."
+                    )
+                if (r, c) in seen_coords:
+                    raise ManifestValidationError(
+                        f"Duplicate cell coordinate ({r}, {c}) in table {table_id}."
+                    )
+                seen_coords.add((r, c))
+                for rr in range(r, r + rs):
+                    for cc in range(c, c + cs):
+                        if (rr, cc) in occupied_grid:
+                            raise ManifestValidationError(
+                                f"Overlapping cell span at ({rr}, {cc}) in table {table_id}."
+                            )
+                        occupied_grid.add((rr, cc))
+
+            for assoc in t.get("header_associations", []):
+                ar = assoc.get("row")
+                ac = assoc.get("col")
+                if (
+                    isinstance(ar, bool)
+                    or not isinstance(ar, int)
+                    or isinstance(ac, bool)
+                    or not isinstance(ac, int)
+                    or not (0 <= ar < num_rows and 0 <= ac < num_cols)
+                ):
+                    raise ManifestValidationError("header_associations coordinate out of bounds.")
         return cls(schema_version="1.0", pages=pages, tables=tables)
 
 
@@ -207,34 +316,23 @@ def verify_dataset_files(
     *,
     annotations: GoldAnnotations | None = None,
     page_counter: Callable[[Path], int] | None = None,
+    require_page_counter: bool = False,
 ) -> DatasetVerificationReport:
-    """Verify local dataset integrity, SHA-256, page counts, and corpus targets."""
+    """Verify local dataset integrity, SHA-256, independent page counts, and gold annotations."""
     issues: list[str] = []
     verified_files: dict[str, str] = {}
+    verified_page_counts: dict[str, int] = {}
     root = data_dir.resolve()
 
     if not manifest.documents:
         issues.append("Manifest contains zero documents.")
+    if page_counter is None and require_page_counter:
+        issues.append("Independent PDF page_counter is required to verify source page counts.")
 
     categories = {d.category for d in manifest.documents}
     missing_cats = sorted(ALLOWED_CATEGORIES - categories)
     if missing_cats:
         issues.append(f"Missing document categories: {', '.join(missing_cats)}.")
-
-    total_pages = sum(d.page_count for d in manifest.documents)
-    max_pages = max((d.page_count for d in manifest.documents), default=0)
-
-    if len(manifest.documents) < TARGET_MIN_DOCS:
-        issues.append(
-            f"Corpus has {len(manifest.documents)} documents; target minimum is {TARGET_MIN_DOCS}."
-        )
-    if total_pages < TARGET_MIN_PAGES:
-        issues.append(f"Corpus has {total_pages} pages; target minimum is {TARGET_MIN_PAGES}.")
-    if max_pages < TARGET_MIN_SINGLE_DOC_PAGES:
-        issues.append(
-            f"Max single document is {max_pages} pages; 80-page performance gate requires >= "
-            f"{TARGET_MIN_SINGLE_DOC_PAGES} pages."
-        )
 
     for doc in manifest.documents:
         candidate = (root / doc.local_relpath).resolve()
@@ -262,26 +360,78 @@ def verify_dataset_files(
             continue
 
         if page_counter is not None:
-            actual_pages = page_counter(candidate)
+            actual_pages = int(page_counter(candidate))
+            verified_page_counts[doc.doc_id] = actual_pages
             if actual_pages != doc.page_count:
                 issues.append(
                     f"{doc.doc_id}: page count mismatch (expected {doc.page_count}, "
                     f"actual {actual_pages})."
                 )
                 continue
+        else:
+            verified_page_counts[doc.doc_id] = doc.page_count
 
         verified_files[doc.doc_id] = str(candidate)
 
-    ann_pages = len(annotations.pages) if annotations is not None else 0
-    ann_tables = len(annotations.tables) if annotations is not None else 0
+    effective_counts = [verified_page_counts.get(d.doc_id, 0) for d in manifest.documents]
+    total_pages = sum(effective_counts)
+    max_pages = max(effective_counts, default=0)
+
+    if len(manifest.documents) < TARGET_MIN_DOCS:
+        issues.append(
+            f"Corpus has {len(manifest.documents)} documents; target minimum is {TARGET_MIN_DOCS}."
+        )
+    if total_pages < TARGET_MIN_PAGES:
+        issues.append(f"Corpus has {total_pages} pages; target minimum is {TARGET_MIN_PAGES}.")
+    if max_pages < TARGET_MIN_SINGLE_DOC_PAGES:
+        issues.append(
+            f"Max single document is {max_pages} pages; 80-page performance gate requires >= "
+            f"{TARGET_MIN_SINGLE_DOC_PAGES} pages."
+        )
+
+    manifest_by_id = {d.doc_id: d for d in manifest.documents}
+    distinct_ann_pages: set[tuple[str, int]] = set()
+    distinct_ann_tables: set[tuple[str, int, str]] = set()
+    if annotations is not None:
+        for p in annotations.pages:
+            doc_id = str(p["doc_id"])
+            pno = int(p["page_number"])
+            distinct_ann_pages.add((doc_id, pno))
+            if doc_id not in manifest_by_id:
+                issues.append(f"Annotation page references unknown doc_id: {doc_id}.")
+                continue
+            max_doc_page = verified_page_counts.get(doc_id, manifest_by_id[doc_id].page_count)
+            if pno > max_doc_page:
+                issues.append(
+                    f"Annotation page {doc_id} p.{pno} exceeds verified source pages "
+                    f"({max_doc_page})."
+                )
+
+        for t in annotations.tables:
+            doc_id = str(t["doc_id"])
+            pno = int(t["page_number"])
+            tid = str(t["table_id"])
+            distinct_ann_tables.add((doc_id, pno, tid))
+            if doc_id not in manifest_by_id:
+                issues.append(f"Annotation table references unknown doc_id: {doc_id}.")
+                continue
+            max_doc_page = verified_page_counts.get(doc_id, manifest_by_id[doc_id].page_count)
+            if pno > max_doc_page:
+                issues.append(
+                    f"Annotation table {doc_id} p.{pno} ({tid}) exceeds verified source pages "
+                    f"({max_doc_page})."
+                )
+
+    ann_pages = len(distinct_ann_pages)
+    ann_tables = len(distinct_ann_tables)
     if ann_pages < TARGET_MIN_ANNOTATED_PAGES:
         issues.append(
-            f"Gold annotations have {ann_pages} pages; target minimum is "
+            f"Gold annotations have {ann_pages} distinct pages; target minimum is "
             f"{TARGET_MIN_ANNOTATED_PAGES}."
         )
     if ann_tables < TARGET_MIN_ANNOTATED_TABLES:
         issues.append(
-            f"Gold annotations have {ann_tables} tables; target minimum is "
+            f"Gold annotations have {ann_tables} distinct tables; target minimum is "
             f"{TARGET_MIN_ANNOTATED_TABLES}."
         )
 

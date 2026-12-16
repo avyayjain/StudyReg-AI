@@ -1,6 +1,9 @@
 {
-  "schema_version": "1.0",
-  "python_executable": "C:\\Users\\avyay\\Documents\\code folder\\StudyReg AI\\.venv\\Scripts\\python.exe",
+  "schema_version": "1.1",
+  "runtime_python": {
+    "version": "3.11.17",
+    "bits": 64
+  },
   "host_environment": {
     "os": "Windows-10-10.0.26300-SP0",
     "machine": "AMD64",
@@ -8,7 +11,6 @@
     "python_bits": 64,
     "cpu_logical_cores": 8,
     "disk": {
-      "target_path": "C:\\Users\\avyay\\Documents\\code folder\\StudyReg AI",
       "total_bytes": 490388582400,
       "used_bytes": 403397496832,
       "free_bytes": 86991085568,
@@ -31,9 +33,7 @@
     },
     "tesseract": {
       "found": true,
-      "executable": "C:\\Program Files\\Tesseract-OCR\\tesseract.EXE",
       "version": "tesseract v5.4.0.20240606",
-      "tessdata_dir": "C:\\Program Files\\Tesseract-OCR/tessdata/",
       "languages": [
         "eng",
         "osd"
@@ -78,7 +78,6 @@
       "backend": "pymupdf",
       "mode": "init-only",
       "disk_before": {
-        "target_path": "C:\\Users\\avyay\\AppData\\Local\\studyreg-benchmark\\scratch\\init_only",
         "total_bytes": 490388582400,
         "used_bytes": 403397500928,
         "free_bytes": 86991081472,
@@ -92,9 +91,7 @@
         "pymupdf_version": "2.2",
         "tesseract": {
           "found": true,
-          "executable": "C:\\Program Files\\Tesseract-OCR\\tesseract.EXE",
           "version": "tesseract v5.4.0.20240606",
-          "tessdata_dir": "C:\\Program Files\\Tesseract-OCR/tessdata/",
           "languages": [
             "eng",
             "osd"
@@ -126,7 +123,6 @@
       "backend": "docling",
       "mode": "init-only",
       "disk_before": {
-        "target_path": "C:\\Users\\avyay\\AppData\\Local\\studyreg-benchmark\\scratch\\init_only",
         "total_bytes": 490388582400,
         "used_bytes": 403397505024,
         "free_bytes": 86991077376,
@@ -958,6 +954,15 @@
           "license": "cdla-permissive-2.0",
           "review_status": "PERMISSIVE"
         }
+      ]
+    },
+    "overall_evaluation": {
+      "packages_clear": false,
+      "model_weights_clear": true,
+      "overall_clear": false,
+      "missing_expected_models": [],
+      "reasons": [
+        "One or more installed Docling packages require legal review."
       ]
     }
   },
