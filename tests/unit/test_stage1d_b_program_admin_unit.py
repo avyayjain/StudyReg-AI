@@ -402,23 +402,32 @@ def test_program_admin_service_attach_idempotency_conflict_and_cardinality() -> 
 
     app_repo.lock_regulation.return_value = reg_shared
     inst_repo.get_by_id.return_value = inst
-    prog_repo.get_by_id.return_value = None
+    prog_repo.lock_by_ids.return_value = []
     with pytest.raises(ProgramNotFoundError):
         service.attach_regulation_to_program(
             session,
             regulation_id=reg_id,
             study_program_id=prog_id,
         )
-
-    prog_repo.get_by_id.return_value = StudyProgram(
-        id=prog_id,
-        institution_id=other_inst_id,
-        program_code="X",
-        title="Other",
-        degree_type="B.Sc.",
-        corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
-        is_active=True,
+    inst_repo.get_by_id.assert_called_with(
+        session,
+        inst_id,
+        for_update=True,
+        populate_existing=True,
     )
+    prog_repo.get_by_id.assert_not_called()
+
+    prog_repo.lock_by_ids.return_value = [
+        StudyProgram(
+            id=prog_id,
+            institution_id=other_inst_id,
+            program_code="X",
+            title="Other",
+            degree_type="B.Sc.",
+            corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
+            is_active=True,
+        )
+    ]
     with pytest.raises(InstitutionScopeMismatchError):
         service.attach_regulation_to_program(
             session,
@@ -426,15 +435,17 @@ def test_program_admin_service_attach_idempotency_conflict_and_cardinality() -> 
             study_program_id=prog_id,
         )
 
-    prog_repo.get_by_id.return_value = StudyProgram(
-        id=prog_id,
-        institution_id=inst_id,
-        program_code="MBS",
-        title="Inactive",
-        degree_type="M.Sc.",
-        corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
-        is_active=False,
-    )
+    prog_repo.lock_by_ids.return_value = [
+        StudyProgram(
+            id=prog_id,
+            institution_id=inst_id,
+            program_code="MBS",
+            title="Inactive",
+            degree_type="M.Sc.",
+            corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
+            is_active=False,
+        )
+    ]
     with pytest.raises(ProgramInactiveError):
         service.attach_regulation_to_program(
             session,
@@ -443,7 +454,7 @@ def test_program_admin_service_attach_idempotency_conflict_and_cardinality() -> 
         )
 
     # Idempotent match vs differing-attribute conflict
-    prog_repo.get_by_id.return_value = prog
+    prog_repo.lock_by_ids.return_value = [prog]
     existing_link = ProgramRegulationApplicability(
         id=uuid.uuid4(),
         study_program_id=prog_id,
@@ -585,3 +596,117 @@ def test_program_admin_service_detach_publication_and_retrieval_guards() -> None
             study_program_id=prog1,
             as_of_date=datetime.now(UTC),  # type: ignore[arg-type]
         )
+
+
+def test_create_program_and_attach_enforce_strict_lock_order_without_unlocked_reads() -> None:
+    """Verify exact FOR UPDATE lock acquisition order and zero preliminary unlocked reads."""
+    now = datetime.now(UTC)
+    inst_id = uuid.uuid4()
+    prog_id = uuid.uuid4()
+    reg_id = uuid.uuid4()
+
+    events: list[str] = []
+    inst = Institution(
+        id=inst_id,
+        name="HTW",
+        is_active=True,
+        corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
+    )
+    prog = StudyProgram(
+        id=prog_id,
+        institution_id=inst_id,
+        program_code="MPMD",
+        title="MPMD",
+        degree_type="M.Sc.",
+        corpus_fingerprint=EMPTY_CORPUS_FINGERPRINT,
+        is_active=True,
+    )
+    prog.created_at = now
+    prog.updated_at = now
+    reg = Regulation(
+        id=reg_id,
+        institution_id=inst_id,
+        title="FPO",
+        applicability_scope=ApplicabilityScope.PROGRAM_SPECIFIC.value,
+        visibility=RegulationVisibility.PUBLIC.value,
+    )
+
+    inst_repo = MagicMock(spec=InstitutionRepository)
+    prog_repo = MagicMock(spec=StudyProgramRepository)
+    reg_repo = MagicMock(spec=RegulationRepository)
+    app_repo = MagicMock(spec=ProgramApplicabilityRepository)
+
+    def _get_inst(
+        _s: object,
+        _id: uuid.UUID,
+        *,
+        for_update: bool = False,
+        populate_existing: bool = False,
+    ) -> Institution:
+        events.append(f"inst:{for_update}:{populate_existing}")
+        return inst
+
+    def _lock_reg(_s: object, _id: uuid.UUID) -> Regulation:
+        events.append("reg:for_update")
+        return reg
+
+    def _lock_progs(_s: object, _ids: list[uuid.UUID]) -> list[StudyProgram]:
+        events.append("prog:lock_by_ids")
+        return [prog]
+
+    def _create_prog(_s: object, p: StudyProgram) -> StudyProgram:
+        p.id = prog_id
+        p.created_at = now
+        p.updated_at = now
+        events.append("prog:create")
+        return p
+
+    def _create_link(
+        _s: object, lnk: ProgramRegulationApplicability
+    ) -> ProgramRegulationApplicability:
+        lnk.id = uuid.uuid4()
+        lnk.created_at = now
+        lnk.updated_at = now
+        events.append("link:create")
+        return lnk
+
+    inst_repo.get_by_id.side_effect = _get_inst
+    prog_repo.create.side_effect = _create_prog
+    prog_repo.lock_by_ids.side_effect = _lock_progs
+    app_repo.lock_regulation.side_effect = _lock_reg
+    app_repo.get_link.return_value = None
+    app_repo.list_links_for_regulation.return_value = []
+    app_repo.create.side_effect = _create_link
+    app_repo.list_program_contributing_corpus_entries.return_value = []
+
+    service = ProgramAdminService(
+        institution_repo=inst_repo,
+        program_repo=prog_repo,
+        regulation_repo=reg_repo,
+        applicability_repo=app_repo,
+    )
+    session = MagicMock()
+
+    service.create_program(
+        session,
+        institution_id=inst_id,
+        program_code="MPMD",
+        title="MPMD",
+        degree_type="M.Sc.",
+    )
+    assert events == ["inst:True:True", "prog:create"]
+
+    events.clear()
+    service.attach_regulation_to_program(
+        session,
+        regulation_id=reg_id,
+        study_program_id=prog_id,
+        is_primary=True,
+    )
+    assert events == [
+        "reg:for_update",
+        "inst:True:True",
+        "prog:lock_by_ids",
+        "link:create",
+    ]
+    prog_repo.get_by_id.assert_not_called()

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, text, update
 from sqlalchemy.orm import Session
 
 from studyreg.db.session import create_db_engine, create_session_factory
@@ -47,6 +47,7 @@ from studyreg.services import (
     InstitutionScopeMismatchError,
     InvalidApplicabilityCardinalityError,
     ProgramAdminService,
+    ProgramInactiveError,
     PublishedRegulationCardinalityError,
 )
 
@@ -886,5 +887,266 @@ def test_concurrency_program_specific_shared_publication_and_fingerprints_postgr
     finally:
         with factory() as cleanup:
             _cleanup_institutions(cleanup, [inst_id])
+            cleanup.commit()
+        engine.dispose()
+
+
+def _wait_until_pid_blocked_on_lock(
+    session: Session,
+    blocked_pid: int,
+    *,
+    timeout_seconds: float = 5.0,
+) -> None:
+    """Poll PostgreSQL pg_locks until `blocked_pid` is actively waiting on an ungranted lock."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        is_waiting = session.scalar(
+            text("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = :pid AND NOT granted)"),
+            {"pid": blocked_pid},
+        )
+        if is_waiting:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"PostgreSQL backend pid {blocked_pid} did not block on row lock.")
+
+
+def test_concurrency_program_deactivation_blocks_attach_postgres() -> None:
+    """Concurrent StudyProgram deactivation forces attach to re-validate locked inactive row."""
+    engine = create_db_engine()
+    factory = create_session_factory(engine)
+    inst_id = uuid.uuid4()
+    service = ProgramAdminService()
+
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        with factory() as setup:
+            inst = Institution(id=inst_id, name=f"ProgDeactUni-{suffix}", is_active=True)
+            setup.add(inst)
+            setup.flush()
+            prog = service.create_program(
+                setup,
+                institution_id=inst_id,
+                program_code=f"DEACT-{suffix}",
+                title="Deactivating Program",
+                degree_type="M.Sc.",
+            )
+            reg, _, _, _ = _seed_contributing_regulation(
+                setup,
+                institution_id=inst_id,
+                title="Active Reg",
+                scope=ApplicabilityScope.PROGRAM_SPECIFIC,
+                is_current=True,
+                with_committed_doc=True,
+                sha_char="7",
+                suffix=f"pd-{suffix}",
+            )
+            setup.commit()
+
+        prog_locked = threading.Event()
+        attach_pid_ready = threading.Event()
+        pid_box: list[int] = []
+
+        def _deactivate_program_worker() -> None:
+            with factory() as sess_a:
+                locked_prog = StudyProgramRepository().get_by_id_or_raise(
+                    sess_a,
+                    prog.id,
+                    for_update=True,
+                )
+                locked_prog.is_active = False
+                sess_a.flush()
+                prog_locked.set()
+                assert attach_pid_ready.wait(timeout=10)
+                _wait_until_pid_blocked_on_lock(sess_a, pid_box[0])
+                sess_a.commit()
+
+        def _attach_worker() -> str:
+            assert prog_locked.wait(timeout=10)
+            with factory() as sess_b:
+                b_pid = int(sess_b.scalar(text("SELECT pg_backend_pid()")) or 0)
+                assert b_pid > 0
+                pid_box.append(b_pid)
+                attach_pid_ready.set()
+                try:
+                    service.attach_regulation_to_program(
+                        sess_b,
+                        regulation_id=reg.id,
+                        study_program_id=prog.id,
+                        is_primary=True,
+                    )
+                    sess_b.commit()
+                    return "attached"
+                except ProgramInactiveError:
+                    sess_b.rollback()
+                    return "program_inactive"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fa = pool.submit(_deactivate_program_worker)
+            fb = pool.submit(_attach_worker)
+            fa.result(timeout=20)
+            assert fb.result(timeout=20) == "program_inactive"
+
+        with factory() as verify:
+            assert ProgramApplicabilityRepository().count_links_for_regulation(verify, reg.id) == 0
+            assert service.get_program(verify, prog.id).corpus_fingerprint == (
+                EMPTY_CORPUS_FINGERPRINT
+            )
+            assert service.get_program(verify, prog.id).is_active is False
+    finally:
+        with factory() as cleanup:
+            _cleanup_institutions(cleanup, [inst_id])
+            cleanup.commit()
+        engine.dispose()
+
+
+def test_concurrency_institution_deactivation_blocks_create_and_attach_postgres() -> None:
+    """Concurrent Institution deactivation blocks create_program and attach deterministically."""
+    engine = create_db_engine()
+    factory = create_session_factory(engine)
+    inst_create_id = uuid.uuid4()
+    inst_attach_id = uuid.uuid4()
+    service = ProgramAdminService()
+
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        with factory() as setup:
+            inst_c = Institution(
+                id=inst_create_id, name=f"InstCreateDeact-{suffix}", is_active=True
+            )
+            inst_a = Institution(
+                id=inst_attach_id, name=f"InstAttachDeact-{suffix}", is_active=True
+            )
+            setup.add_all([inst_c, inst_a])
+            setup.flush()
+            prog = service.create_program(
+                setup,
+                institution_id=inst_attach_id,
+                program_code=f"IA-{suffix}",
+                title="Program On Inst A",
+                degree_type="M.Sc.",
+            )
+            reg, _, _, _ = _seed_contributing_regulation(
+                setup,
+                institution_id=inst_attach_id,
+                title="Reg On Inst A",
+                scope=ApplicabilityScope.PROGRAM_SPECIFIC,
+                is_current=True,
+                with_committed_doc=True,
+                sha_char="8",
+                suffix=f"ia-{suffix}",
+            )
+            setup.commit()
+
+        # Part A: Concurrent Institution deactivation vs create_program()
+        inst_c_locked = threading.Event()
+        create_pid_ready = threading.Event()
+        create_pid_box: list[int] = []
+
+        def _deactivate_inst_c() -> None:
+            with factory() as sess_a:
+                locked = InstitutionRepository().get_by_id_or_raise(
+                    sess_a,
+                    inst_create_id,
+                    for_update=True,
+                )
+                locked.is_active = False
+                sess_a.flush()
+                inst_c_locked.set()
+                assert create_pid_ready.wait(timeout=10)
+                _wait_until_pid_blocked_on_lock(sess_a, create_pid_box[0])
+                sess_a.commit()
+
+        def _create_program_worker() -> str:
+            assert inst_c_locked.wait(timeout=10)
+            with factory() as sess_b:
+                b_pid = int(sess_b.scalar(text("SELECT pg_backend_pid()")) or 0)
+                assert b_pid > 0
+                create_pid_box.append(b_pid)
+                create_pid_ready.set()
+                try:
+                    service.create_program(
+                        sess_b,
+                        institution_id=inst_create_id,
+                        program_code=f"BLOCKED-{suffix}",
+                        title="Should Reject",
+                        degree_type="B.Sc.",
+                    )
+                    sess_b.commit()
+                    return "created"
+                except InstitutionInactiveError:
+                    sess_b.rollback()
+                    return "institution_inactive"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fc_deact = pool.submit(_deactivate_inst_c)
+            fc_create = pool.submit(_create_program_worker)
+            fc_deact.result(timeout=20)
+            assert fc_create.result(timeout=20) == "institution_inactive"
+
+        with factory() as verify_c:
+            assert (
+                StudyProgramRepository().get_by_institution_and_code(
+                    verify_c,
+                    inst_create_id,
+                    f"BLOCKED-{suffix}",
+                )
+                is None
+            )
+
+        # Part B: Concurrent Institution deactivation vs attach_regulation_to_program()
+        inst_a_locked = threading.Event()
+        attach_pid_ready = threading.Event()
+        attach_pid_box: list[int] = []
+
+        def _deactivate_inst_a() -> None:
+            with factory() as sess_a:
+                locked = InstitutionRepository().get_by_id_or_raise(
+                    sess_a,
+                    inst_attach_id,
+                    for_update=True,
+                )
+                locked.is_active = False
+                sess_a.flush()
+                inst_a_locked.set()
+                assert attach_pid_ready.wait(timeout=10)
+                _wait_until_pid_blocked_on_lock(sess_a, attach_pid_box[0])
+                sess_a.commit()
+
+        def _attach_worker() -> str:
+            assert inst_a_locked.wait(timeout=10)
+            with factory() as sess_b:
+                b_pid = int(sess_b.scalar(text("SELECT pg_backend_pid()")) or 0)
+                assert b_pid > 0
+                attach_pid_box.append(b_pid)
+                attach_pid_ready.set()
+                try:
+                    service.attach_regulation_to_program(
+                        sess_b,
+                        regulation_id=reg.id,
+                        study_program_id=prog.id,
+                        is_primary=True,
+                    )
+                    sess_b.commit()
+                    return "attached"
+                except InstitutionInactiveError:
+                    sess_b.rollback()
+                    return "institution_inactive"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fa_deact = pool.submit(_deactivate_inst_a)
+            fa_attach = pool.submit(_attach_worker)
+            fa_deact.result(timeout=20)
+            assert fa_attach.result(timeout=20) == "institution_inactive"
+
+        with factory() as verify_a:
+            assert (
+                ProgramApplicabilityRepository().count_links_for_regulation(verify_a, reg.id) == 0
+            )
+            assert service.get_program(verify_a, prog.id).corpus_fingerprint == (
+                EMPTY_CORPUS_FINGERPRINT
+            )
+    finally:
+        with factory() as cleanup:
+            _cleanup_institutions(cleanup, [inst_create_id, inst_attach_id])
             cleanup.commit()
         engine.dispose()

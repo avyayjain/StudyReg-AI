@@ -263,7 +263,12 @@ class ProgramAdminService:
         except DomainError as exc:
             raise ProgramValidationError(str(exc), error_code=exc.error_code) from exc
 
-        institution = self._institution_repo.get_by_id(session, institution_id)
+        institution = self._institution_repo.get_by_id(
+            session,
+            institution_id,
+            for_update=True,
+            populate_existing=True,
+        )
         if institution is None:
             raise InstitutionNotFoundError(f"Institution {institution_id} was not found.")
         if not institution.is_active:
@@ -435,8 +440,13 @@ class ProgramAdminService:
         if regulation is None:
             raise RegulationNotFoundError(f"Regulation {regulation_id} was not found.")
 
-        # 2. Validate parent Institution and StudyProgram eligibility.
-        institution = self._institution_repo.get_by_id(session, regulation.institution_id)
+        # 2. Lock parent Institution row and validate active state on the locked row.
+        institution = self._institution_repo.get_by_id(
+            session,
+            regulation.institution_id,
+            for_update=True,
+            populate_existing=True,
+        )
         if institution is None:
             raise InstitutionNotFoundError(
                 f"Institution {regulation.institution_id} was not found."
@@ -444,18 +454,20 @@ class ProgramAdminService:
         if not institution.is_active:
             raise InstitutionInactiveError(f"Institution {regulation.institution_id} is inactive.")
 
-        program = self._program_repo.get_by_id(session, study_program_id)
-        if program is None:
+        # 3. Lock target StudyProgram row via deterministic lock_by_ids() and validate locked row.
+        locked_programs = self._program_repo.lock_by_ids(session, [study_program_id])
+        if len(locked_programs) != 1:
             raise ProgramNotFoundError(f"Study program {study_program_id} was not found.")
-        if program.institution_id != regulation.institution_id:
+        locked_program = locked_programs[0]
+        if locked_program.institution_id != regulation.institution_id:
             raise InstitutionScopeMismatchError(
                 f"Regulation {regulation_id} and study program {study_program_id} "
                 "belong to different institutions."
             )
-        if not program.is_active:
+        if not locked_program.is_active:
             raise ProgramInactiveError(f"Study program {study_program_id} is inactive.")
 
-        # 3. Check idempotent match or conflicting attributes on existing link.
+        # 4. Check idempotent match or conflicting attributes on existing link.
         existing = self._applicability_repo.get_link(
             session,
             study_program_id=study_program_id,
@@ -475,7 +487,7 @@ class ProgramAdminService:
                 "with different attributes."
             )
 
-        # 4. Validate domain applicability rules against current links while holding lock.
+        # 5. Validate domain applicability rules against current links while holding locks.
         existing_links = self._applicability_repo.list_links_for_regulation(session, regulation_id)
         try:
             assert_can_attach_program_link(
@@ -484,7 +496,7 @@ class ProgramAdminService:
                 candidate_program_id=study_program_id,
                 regulation_id=regulation.id,
                 regulation_institution_id=regulation.institution_id,
-                candidate_program_institution_id=program.institution_id,
+                candidate_program_institution_id=locked_program.institution_id,
             )
         except InstitutionMismatchError as exc:
             raise InstitutionScopeMismatchError(str(exc)) from exc
@@ -493,12 +505,6 @@ class ProgramAdminService:
                 str(exc),
                 error_code=exc.error_code,
             ) from exc
-
-        # 5. Lock affected StudyProgram row before inserting and updating its fingerprint.
-        locked_programs = self._program_repo.lock_by_ids(session, [study_program_id])
-        if len(locked_programs) != 1:
-            raise ProgramNotFoundError(f"Study program {study_program_id} was not found.")
-        locked_program = locked_programs[0]
 
         link = ProgramRegulationApplicability(
             study_program_id=study_program_id,
