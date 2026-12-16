@@ -166,6 +166,57 @@ def test_auth_settings_validation_and_secret_protection() -> None:
             AUTH_PROVIDER="dev",
         )
 
+    # Production requires AUTH_PROVIDER='oidc' with both OIDC_ISSUER_URL and OIDC_AUDIENCE
+    with pytest.raises(ValidationError, match="OIDC_ISSUER_URL and OIDC_AUDIENCE are required"):
+        _make_settings(
+            APP_ENV="production",
+            DEBUG=False,
+            SECRET_KEY="prod-strong-random-secret-key-2026",
+            AUTH_PROVIDER="oidc",
+            OIDC_ISSUER_URL=None,
+            OIDC_AUDIENCE=None,
+        )
+    with pytest.raises(ValidationError):
+        _make_settings(
+            APP_ENV="production",
+            DEBUG=False,
+            SECRET_KEY="prod-strong-random-secret-key-2026",
+            AUTH_PROVIDER="oidc",
+            OIDC_ISSUER_URL="https://idp.example.org",
+            OIDC_AUDIENCE=None,
+        )
+    with pytest.raises(ValidationError):
+        _make_settings(
+            APP_ENV="production",
+            DEBUG=False,
+            SECRET_KEY="prod-strong-random-secret-key-2026",
+            AUTH_PROVIDER="oidc",
+            OIDC_ISSUER_URL=None,
+            OIDC_AUDIENCE="studyreg-api",
+        )
+    prod_ok = _make_settings(
+        APP_ENV="production",
+        DEBUG=False,
+        SECRET_KEY="prod-strong-random-secret-key-2026",
+        AUTH_PROVIDER="oidc",
+        OIDC_ISSUER_URL="https://idp.example.org",
+        OIDC_AUDIENCE="studyreg-api",
+        WORKER_OIDC_AUDIENCE=None,
+    )
+    assert prod_ok.OIDC_ISSUER_URL == "https://idp.example.org"
+    assert prod_ok.OIDC_AUDIENCE == "studyreg-api"
+    assert prod_ok.WORKER_OIDC_AUDIENCE is None
+    with pytest.raises(AuthenticationUnavailableError):
+        from studyreg.security import create_worker_identity_provider
+
+        create_worker_identity_provider(prod_ok)
+
+    # Development and test environments keep OIDC optional when unconfigured
+    for env_name in ("development", "test"):
+        non_prod = _make_settings(APP_ENV=env_name, AUTH_PROVIDER="oidc")
+        assert non_prod.OIDC_ISSUER_URL is None
+        assert non_prod.OIDC_AUDIENCE is None
+
     # Clock skew capped at 60s
     with pytest.raises(ValidationError):
         _make_settings(OIDC_CLOCK_SKEW_SECONDS=61)

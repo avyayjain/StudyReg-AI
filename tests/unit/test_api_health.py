@@ -71,6 +71,8 @@ def test_create_app_metadata_and_production_docs_disabled() -> None:
             APP_ENV="production",
             DEBUG=False,
             SECRET_KEY="prod-strong-api-secret-key-2026",
+            OIDC_ISSUER_URL="https://idp.example.org",
+            OIDC_AUDIENCE="studyreg-api",
         )
     )
     assert prod_app.debug is False

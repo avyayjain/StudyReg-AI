@@ -163,6 +163,8 @@ def test_url_generation_handles_special_characters_and_separates_roles() -> None
             SECRET_KEY=PROD_SECRET,
             DATABASE_PASS=app_pw,
             MIGRATION_PASS=mig_pw,
+            OIDC_ISSUER_URL="https://idp.example.org",
+            OIDC_AUDIENCE="studyreg-api",
         )
     )
 

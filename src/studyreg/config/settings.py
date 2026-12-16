@@ -468,6 +468,15 @@ class Settings(BaseSettings):
         is_prod = self.APP_ENV == "production"
         if is_prod and self.AUTH_PROVIDER == "dev":
             raise ValueError("AUTH_PROVIDER='dev' is forbidden when APP_ENV is 'production'.")
+        if (
+            is_prod
+            and self.AUTH_PROVIDER == "oidc"
+            and (self.OIDC_ISSUER_URL is None or self.OIDC_AUDIENCE is None)
+        ):
+            raise ValueError(
+                "OIDC_ISSUER_URL and OIDC_AUDIENCE are required when "
+                "APP_ENV is 'production' and AUTH_PROVIDER is 'oidc'."
+            )
 
         if self.OIDC_ISSUER_URL is not None:
             _validate_endpoint_url(
