@@ -26,6 +26,7 @@ from studyreg.services.exceptions import (
     ServiceError,
     UploadOrchestrationError,
 )
+from studyreg.services.identity_resolution import IdentityResolutionService
 from studyreg.services.ingestion_audit import IngestionEventAuditService
 from studyreg.services.lease_service import IngestionJobLeaseService
 from studyreg.services.program_admin import (
@@ -64,6 +65,7 @@ __all__ = [
     "DuplicateProgramCodeError",
     "DuplicateRegistrationError",
     "EntityNotFoundError",
+    "IdentityResolutionService",
     "IngestionEventAuditService",
     "IngestionJobLeaseService",
     "InstitutionInactiveError",

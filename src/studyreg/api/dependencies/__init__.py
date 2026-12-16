@@ -7,15 +7,41 @@ from studyreg.api.dependencies.admin import (
     require_admin,
     verify_admin_bearer_token,
 )
+from studyreg.api.dependencies.auth import (
+    get_authorization_policy,
+    get_current_human_principal,
+    get_current_worker_principal,
+    get_human_identity_provider,
+    get_identity_resolution_service,
+    get_optional_principal,
+    get_worker_identity_provider,
+    make_program_access_dependency,
+    make_worker_scope_dependency,
+    require_platform_admin,
+    require_program_access,
+    require_program_coordinator,
+)
 from studyreg.api.dependencies.documents import (
     get_document_storage,
     get_upload_orchestration_service,
 )
 
 __all__ = [
+    "get_authorization_policy",
+    "get_current_human_principal",
+    "get_current_worker_principal",
     "get_document_storage",
+    "get_human_identity_provider",
+    "get_identity_resolution_service",
+    "get_optional_principal",
     "get_request_settings",
     "get_upload_orchestration_service",
+    "get_worker_identity_provider",
+    "make_program_access_dependency",
+    "make_worker_scope_dependency",
     "require_admin",
+    "require_platform_admin",
+    "require_program_access",
+    "require_program_coordinator",
     "verify_admin_bearer_token",
 ]

@@ -64,16 +64,18 @@ flowchart LR
 ### Stage 1D-C — Authentication and Authorization
 - **Dependencies:** Stage 1D-A & Stage 1D-B.
 - **Scope:**
-  - `IdentityProvider` protocol (`OIDCJWKSIdentityProvider` + non-prod `DevTokenIdentityProvider` blocked in production), strict `exp`/`nbf`/`iss`/`aud` validation, and login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`; `visibility == 'public'` alone never unlocks anonymous access).
-  - `AuthorizationPolicy` (`platform_admin` global role + `user_program_memberships` roles `student`, `faculty`, `program_coordinator`).
-  - Strict separation of PostgreSQL connection role (`studyreg_app`) vs. restricted `worker_service` credentials vs. human users vs. narrowed break-glass `ADMIN_API_TOKEN`.
-- **Acceptance Criteria:** Contract & unit tests verify all 4 roles, multi-program isolation (MPMD coordinator blocked from MBS/`institution_wide`), `401` on unauthenticated default requests, `worker_service` rejection on human admin actions, and `503`/`401` fail-closed auth misconfigurations.
+  - `IdentityProvider` protocol (`OIDCJWKSIdentityProvider` with asymmetric allowlist & cached remote JWKS + non-prod `DevTokenIdentityProvider` selected via canonical `AUTH_PROVIDER` and blocked in production), strict `exp`/`nbf`/`iss`/`aud`/`sub` validation with `<= 60s` clock skew, and login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`; `visibility == 'public'` alone never unlocks anonymous access).
+  - Database-authoritative `UserRepository` (atomic PostgreSQL `ON CONFLICT` first-login provisioning with `global_role=None`; initial `platform_admin` requires trusted operator bootstrap), read-only `UserProgramMembershipRepository`, and `IdentityResolutionService` rejecting inactive DB users and ignoring untrusted IdP role claims.
+  - Pure `AuthorizationPolicy` across `platform_admin`, `program_coordinator`, `faculty`, `student`, explicit `AnonymousPrincipal`, and `WorkerServicePrincipal` (`admin_only` stays `platform_admin`-only; coordinator draft access deferred).
+  - `WorkerIdentityProvider` (`OIDCWorkerIdentityProvider` validating dedicated `WORKER_OIDC_AUDIENCE`, client allowlist, and narrow scopes, strictly separate from `studyreg_app` DB role, lease-fencing `worker_id`, and bootstrap `ADMIN_API_TOKEN`) + reusable FastAPI auth dependencies (`require_admin` preserved unchanged until Stage 1D-D).
+- **Acceptance Criteria:** Contract, unit, and PostgreSQL integration tests verify OIDC/JWKS key rotation & failures (`401`/`503`), atomic concurrent first-login resolution, all 4 human roles + membership expiry/status isolation, `worker_service` separation, anonymous opt-in guards, and unchanged `/api/v1/admin/documents/upload` bootstrap auth.
 
 ### Stage 1D-D — Audit Logging and Protected APIs
 - **Dependencies:** Stage 1D-B & Stage 1D-C.
 - **Scope:**
-  - `SecurityAuditRepository` & `SecurityAuditService` writing append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`.
-  - Protected routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `platform_admin` / assigned `program_coordinator` principals (keeping `ADMIN_API_TOKEN` strictly break-glass).
+  - `SecurityAuditRepository` & `SecurityAuditService` writing append-only events (`actor_type`: `human_user | worker_service | reconciler_job | break_glass_token`) into `security_audit_logs`, plus database-enforced append-only audit permissions/triggers.
+  - Membership administration mutation services & endpoints (`PUT /api/v1/admin/programs/{program_id}/memberships/{user_id}`).
+  - Protected REST routes: `/api/v1/me`, `/api/v1/programs*`, `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/audit-logs`, and upgrading `POST /api/v1/admin/documents/upload` to authorize `platform_admin` / assigned `program_coordinator` principals (keeping `ADMIN_API_TOKEN` strictly break-glass).
 - **Acceptance Criteria:** End-to-end PostgreSQL FastAPI tests verify RBAC enforcement across all endpoints, unauthenticated `401` default, zero tokens/secrets/unnecessary PII in `security_audit_logs`, and full audit trail capture for uploads, program edits, and membership grants.
 
 ---

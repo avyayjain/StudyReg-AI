@@ -7,11 +7,11 @@ import math
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -39,15 +39,15 @@ DISALLOWED_PRODUCTION_SECRETS = frozenset(
 )
 
 
-def _validate_dns_or_ipv4_host(host_token: str) -> None:
+def _validate_dns_or_ipv4_host(host_token: str, *, field_name: str) -> None:
     """Validate an unbracketed host as a strict IPv4 address or ASCII DNS hostname.
 
-    Internationalized domain names (non-ASCII / IDN) are explicitly rejected in
-    Phase 0 rather than implicitly punycode-normalized.
+    Internationalized domain names (non-ASCII / IDN) are explicitly rejected rather than
+    implicitly punycode-normalized.
     """
     if not host_token or not host_token.isascii():
         raise ValueError(
-            "EU_API_BASE_URL hostname must be non-empty ASCII (IDN hosts are unsupported)."
+            f"{field_name} hostname must be non-empty ASCII (IDN hosts are unsupported)."
         )
 
     try:
@@ -62,32 +62,40 @@ def _validate_dns_or_ipv4_host(host_token: str) -> None:
         or host_token.endswith(".")
         or ".." in host_token
     ):
-        raise ValueError("EU_API_BASE_URL hostname format is invalid.")
+        raise ValueError(f"{field_name} hostname format is invalid.")
 
     labels = host_token.split(".")
     for label in labels:
         if not DNS_LABEL_PATTERN.fullmatch(label):
-            raise ValueError("EU_API_BASE_URL contains an invalid DNS hostname label.")
+            raise ValueError(f"{field_name} contains an invalid DNS hostname label.")
 
     if labels[-1].isdigit():
-        raise ValueError("EU_API_BASE_URL contains a malformed IPv4 address or numeric TLD.")
+        raise ValueError(f"{field_name} contains a malformed IPv4 address or numeric TLD.")
 
 
-def _validate_eu_api_base_url(raw_url: str) -> None:
-    """Validate EU_API_BASE_URL strictly without exposing supplied values in error text."""
+def _validate_endpoint_url(
+    raw_url: str,
+    *,
+    field_name: str,
+    require_https: bool = True,
+) -> None:
+    """Validate an endpoint URL strictly without exposing supplied values in error text."""
+    allowed_schemes = ("https",) if require_https else ("https", "http")
+    expected_label = "https://" if require_https else "https:// or http://"
+
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_url):
-        raise ValueError("EU_API_BASE_URL must not contain whitespace or control characters.")
+        raise ValueError(f"{field_name} must not contain whitespace or control characters.")
     if "?" in raw_url or "#" in raw_url:
-        raise ValueError("EU_API_BASE_URL must not contain query parameters or fragments.")
+        raise ValueError(f"{field_name} must not contain query parameters or fragments.")
 
     try:
         parts = urlsplit(raw_url)
     except ValueError as exc:
-        raise ValueError("EU_API_BASE_URL must be a valid https:// URL.") from exc
+        raise ValueError(f"{field_name} must be a valid {expected_label} URL.") from exc
 
     netloc = parts.netloc
     if (
-        parts.scheme.lower() != "https"
+        parts.scheme.lower() not in allowed_schemes
         or not netloc
         or "@" in netloc
         or parts.username is not None
@@ -96,49 +104,54 @@ def _validate_eu_api_base_url(raw_url: str) -> None:
         or parts.fragment
     ):
         raise ValueError(
-            "EU_API_BASE_URL must be a clean https:// endpoint without "
+            f"{field_name} must be a clean {expected_label} endpoint without "
             "embedded credentials, query parameters, or fragments."
         )
 
     if netloc.startswith("["):
         closing = netloc.find("]")
         if closing == -1:
-            raise ValueError("EU_API_BASE_URL contains a malformed bracketed IPv6 host.")
+            raise ValueError(f"{field_name} contains a malformed bracketed IPv6 host.")
         ipv6_host = netloc[1:closing]
         remainder = netloc[closing + 1 :]
         if not ipv6_host or not ipv6_host.isascii() or "%" in ipv6_host:
-            raise ValueError("EU_API_BASE_URL contains an invalid IPv6 host.")
+            raise ValueError(f"{field_name} contains an invalid IPv6 host.")
         try:
             ipaddress.IPv6Address(ipv6_host)
         except ipaddress.AddressValueError as exc:
-            raise ValueError("EU_API_BASE_URL contains a malformed IPv6 address.") from exc
+            raise ValueError(f"{field_name} contains a malformed IPv6 address.") from exc
 
         if remainder:
             if not remainder.startswith(":"):
-                raise ValueError("EU_API_BASE_URL contains an invalid host/port.")
+                raise ValueError(f"{field_name} contains an invalid host/port.")
             port_str = remainder[1:]
             if not port_str or not port_str.isascii() or not port_str.isdigit():
-                raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+                raise ValueError(f"{field_name} port must be a valid integer.")
     else:
         if "[" in netloc or "]" in netloc:
-            raise ValueError("EU_API_BASE_URL contains misplaced IPv6 brackets.")
+            raise ValueError(f"{field_name} contains misplaced IPv6 brackets.")
         if netloc.count(":") > 1:
-            raise ValueError("EU_API_BASE_URL IPv6 addresses must be enclosed in brackets.")
+            raise ValueError(f"{field_name} IPv6 addresses must be enclosed in brackets.")
         if ":" in netloc:
             host_token, port_str = netloc.split(":", 1)
             if not port_str or not port_str.isascii() or not port_str.isdigit():
-                raise ValueError("EU_API_BASE_URL port must be a valid integer.")
+                raise ValueError(f"{field_name} port must be a valid integer.")
         else:
             host_token = netloc
-        _validate_dns_or_ipv4_host(host_token)
+        _validate_dns_or_ipv4_host(host_token, field_name=field_name)
 
     try:
         port = parts.port
     except ValueError as exc:
-        raise ValueError("EU_API_BASE_URL port must be an integer between 1 and 65535.") from exc
+        raise ValueError(f"{field_name} port must be an integer between 1 and 65535.") from exc
 
     if port is not None and not (1 <= port <= 65535):
-        raise ValueError("EU_API_BASE_URL port must be between 1 and 65535.")
+        raise ValueError(f"{field_name} port must be between 1 and 65535.")
+
+
+def _validate_eu_api_base_url(raw_url: str) -> None:
+    """Validate EU_API_BASE_URL strictly without exposing supplied values in error text."""
+    _validate_endpoint_url(raw_url, field_name="EU_API_BASE_URL", require_https=True)
 
 
 def _contains_placeholder(value: str) -> bool:
@@ -232,7 +245,27 @@ class Settings(BaseSettings):
     RECONCILIATION_GRACE_SECONDS: int = Field(default=3600, ge=1, le=604800)
     RECONCILIATION_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
 
-    @field_validator("APP_ENV", "EMBEDDING_PROVIDER", "LLM_PROVIDER", mode="before")
+    # --- Authentication & Worker Identity -------------------------------------
+    AUTH_PROVIDER: Literal["oidc", "dev"] = "oidc"
+    AUTH_ALLOW_ANONYMOUS_PUBLIC: bool = False
+    OIDC_ISSUER_URL: str | None = Field(default=None, repr=False)
+    OIDC_AUDIENCE: str | None = None
+    OIDC_JWKS_URL: str | None = Field(default=None, repr=False)
+    OIDC_JWKS_CACHE_TTL_SECONDS: int = Field(default=300, gt=0, le=86400)
+    OIDC_HTTP_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
+    OIDC_CLOCK_SKEW_SECONDS: int = Field(default=30, ge=0, le=60)
+    DEV_AUTH_SECRET: SecretStr | None = Field(default=None, repr=False)
+    DEV_AUTH_ISSUER: str = Field(default="https://dev-auth.studyreg.local", min_length=1)
+    DEV_AUTH_AUDIENCE: str = Field(default="studyreg-api-dev", min_length=1)
+    WORKER_OIDC_AUDIENCE: str | None = None
+    WORKER_ALLOWED_CLIENT_IDS: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    WORKER_ALLOWED_SCOPES: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["worker:ingest"]
+    )
+
+    @field_validator(
+        "APP_ENV", "EMBEDDING_PROVIDER", "LLM_PROVIDER", "AUTH_PROVIDER", mode="before"
+    )
     @classmethod
     def _normalize_enum_strings(cls, value: object) -> object:
         if isinstance(value, str):
@@ -244,6 +277,11 @@ class Settings(BaseSettings):
         "LLM_MODEL_REVISION",
         "EU_API_BASE_URL",
         "ADMIN_API_TOKEN",
+        "OIDC_ISSUER_URL",
+        "OIDC_AUDIENCE",
+        "OIDC_JWKS_URL",
+        "DEV_AUTH_SECRET",
+        "WORKER_OIDC_AUDIENCE",
         mode="before",
     )
     @classmethod
@@ -259,6 +297,7 @@ class Settings(BaseSettings):
         "LLM_TIMEOUT_SECONDS",
         "WORKER_POLL_INTERVAL_SECONDS",
         "WORKER_MAX_CONTENTION_BACKOFF_SECONDS",
+        "OIDC_HTTP_TIMEOUT_SECONDS",
         mode="before",
     )
     @classmethod
@@ -278,15 +317,52 @@ class Settings(BaseSettings):
         "WORKER_CONTENTION_CACHE_SIZE",
         "RECONCILIATION_GRACE_SECONDS",
         "RECONCILIATION_BATCH_SIZE",
+        "OIDC_JWKS_CACHE_TTL_SECONDS",
+        "OIDC_CLOCK_SKEW_SECONDS",
         mode="before",
     )
     @classmethod
     def _reject_boolean_worker_ints(cls, value: object) -> object:
         if isinstance(value, bool):
-            raise ValueError(
-                "Worker configuration count/duration must be an integer, not a boolean."
-            )
+            raise ValueError("Count/duration setting must be an integer, not a boolean.")
         return value
+
+    @field_validator("WORKER_ALLOWED_CLIENT_IDS", "WORKER_ALLOWED_SCOPES", mode="before")
+    @classmethod
+    def _parse_string_list(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                import json
+
+                try:
+                    parsed = json.loads(stripped)
+                except ValueError as exc:
+                    raise ValueError("Expected valid JSON array or comma-separated list.") from exc
+                if not isinstance(parsed, list):
+                    raise ValueError("Expected list of strings.")
+                items = parsed
+            else:
+                items = [part.strip() for part in stripped.split(",")]
+        elif isinstance(value, (list, tuple, set)):
+            items = list(value)
+        else:
+            raise ValueError("Expected list of non-empty strings.")
+
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            if not isinstance(item, str):
+                raise ValueError("List items must be strings.")
+            token = item.strip()
+            if token and token not in seen:
+                seen.add(token)
+                cleaned.append(token)
+        return cleaned
 
     @field_validator("LOG_LEVEL", mode="before")
     @classmethod
@@ -385,6 +461,46 @@ class Settings(BaseSettings):
             raise ValueError(
                 "WORKER_HEARTBEAT_INTERVAL_SECONDS must be less than WORKER_LEASE_SECONDS."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_auth_settings(self) -> Settings:
+        is_prod = self.APP_ENV == "production"
+        if is_prod and self.AUTH_PROVIDER == "dev":
+            raise ValueError("AUTH_PROVIDER='dev' is forbidden when APP_ENV is 'production'.")
+
+        if self.OIDC_ISSUER_URL is not None:
+            _validate_endpoint_url(
+                self.OIDC_ISSUER_URL,
+                field_name="OIDC_ISSUER_URL",
+                require_https=is_prod,
+            )
+        if self.OIDC_JWKS_URL is not None:
+            _validate_endpoint_url(
+                self.OIDC_JWKS_URL,
+                field_name="OIDC_JWKS_URL",
+                require_https=is_prod,
+            )
+            if self.OIDC_ISSUER_URL is None:
+                raise ValueError(
+                    "OIDC_ISSUER_URL must be configured when OIDC_JWKS_URL is supplied."
+                )
+
+        if (self.OIDC_ISSUER_URL is not None) != (self.OIDC_AUDIENCE is not None):
+            raise ValueError("OIDC_ISSUER_URL and OIDC_AUDIENCE must be configured together.")
+
+        if (
+            self.WORKER_OIDC_AUDIENCE is not None
+            and self.OIDC_AUDIENCE is not None
+            and self.WORKER_OIDC_AUDIENCE == self.OIDC_AUDIENCE
+        ):
+            raise ValueError("WORKER_OIDC_AUDIENCE must differ from OIDC_AUDIENCE.")
+
+        if self.DEV_AUTH_SECRET is not None and _contains_placeholder(
+            self.DEV_AUTH_SECRET.get_secret_value()
+        ):
+            raise ValueError("DEV_AUTH_SECRET must not contain placeholder or weak values.")
+
         return self
 
     def get_sqlalchemy_url(self, *, for_migration: bool = False) -> URL:

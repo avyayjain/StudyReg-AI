@@ -1,4 +1,4 @@
-"""Database repository layer for StudyReg AI upload, ingestion, and program persistence."""
+"""Database repository layer for StudyReg AI persistence."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from studyreg.repositories.regulation_version import RegulationVersionRepository
 from studyreg.repositories.source_document import SourceDocumentRepository
 from studyreg.repositories.study_program import StudyProgramRepository
 from studyreg.repositories.upload_intent import UploadIntentRepository
+from studyreg.repositories.user import UserRepository
+from studyreg.repositories.user_program_membership import UserProgramMembershipRepository
 
 __all__ = [
     "ConstraintViolationError",
@@ -34,4 +36,6 @@ __all__ = [
     "SourceDocumentRepository",
     "StudyProgramRepository",
     "UploadIntentRepository",
+    "UserProgramMembershipRepository",
+    "UserRepository",
 ]

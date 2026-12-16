@@ -1,7 +1,34 @@
-"""Security and privacy utilities for StudyReg AI."""
+"""Security, privacy, identity verification, and RBAC utilities for StudyReg AI."""
 
 from __future__ import annotations
 
+from studyreg.security.auth_providers import (
+    ALLOWED_OIDC_SIGNING_ALGORITHMS,
+    MAX_BEARER_TOKEN_BYTES,
+    DevTokenIdentityProvider,
+    IdentityProvider,
+    OIDCJWKSIdentityProvider,
+    OIDCWorkerIdentityProvider,
+    WorkerIdentityProvider,
+    create_human_identity_provider,
+    create_worker_identity_provider,
+    issue_dev_token,
+)
+from studyreg.security.authorization import AuthorizationPolicy
+from studyreg.security.exceptions import (
+    AnonymousAccessDeniedError,
+    AuthenticationError,
+    AuthenticationUnavailableError,
+    AuthorizationError,
+    CoordinatorAuthorizationError,
+    InactiveUserError,
+    InstitutionWideForbiddenError,
+    PlatformAdminRequiredError,
+    ProgramAccessDeniedError,
+    SecurityError,
+    VisibilityDeniedError,
+    WorkerAuthorizationError,
+)
 from studyreg.security.logging import (
     PIISafeLoggingFilter,
     get_pii_safe_logger,
@@ -17,17 +44,54 @@ from studyreg.security.pii import (
     is_valid_iban,
     scrub_pii,
 )
+from studyreg.security.principals import (
+    AnonymousPrincipal,
+    AuthenticatedPrincipal,
+    HumanPrincipal,
+    ProgramMembershipGrant,
+    VerifiedExternalIdentity,
+    WorkerServicePrincipal,
+)
 
 __all__ = [
+    "ALLOWED_OIDC_SIGNING_ALGORITHMS",
+    "AnonymousAccessDeniedError",
+    "AnonymousPrincipal",
+    "AuthenticatedPrincipal",
+    "AuthenticationError",
+    "AuthenticationUnavailableError",
+    "AuthorizationError",
+    "AuthorizationPolicy",
+    "CoordinatorAuthorizationError",
     "CustomPIIPattern",
+    "DevTokenIdentityProvider",
+    "HumanPrincipal",
+    "IdentityProvider",
+    "InactiveUserError",
+    "InstitutionWideForbiddenError",
+    "MAX_BEARER_TOKEN_BYTES",
+    "OIDCJWKSIdentityProvider",
+    "OIDCWorkerIdentityProvider",
     "PIISafeLoggingFilter",
+    "PlatformAdminRequiredError",
+    "ProgramAccessDeniedError",
+    "ProgramMembershipGrant",
     "REDACTED_EMAIL",
     "REDACTED_IBAN",
     "REDACTED_PHONE",
     "REDACTED_STUDENT_ID",
+    "SecurityError",
+    "VerifiedExternalIdentity",
+    "VisibilityDeniedError",
+    "WorkerAuthorizationError",
+    "WorkerIdentityProvider",
+    "WorkerServicePrincipal",
+    "create_human_identity_provider",
+    "create_worker_identity_provider",
     "get_pii_safe_logger",
     "install_pii_safe_logging",
     "is_valid_iban",
+    "issue_dev_token",
     "sanitize_log_text",
     "scrub_pii",
 ]
