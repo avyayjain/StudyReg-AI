@@ -60,6 +60,14 @@ class IngestionJobStatus(StrEnum):
     FAILED = "failed"
 
 
+class IngestionJobType(StrEnum):
+    """Explicit durable execution purpose for a document ingestion job."""
+
+    INITIAL_INGESTION = "initial_ingestion"
+    REINGESTION = "reingestion"
+    PREVIEW_REPAIR = "preview_repair"
+
+
 class IngestionEventType(StrEnum):
     """Structured pipeline stages recorded by append-only ingestion events."""
 

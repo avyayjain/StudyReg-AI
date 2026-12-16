@@ -26,6 +26,7 @@ from studyreg.services.upload_orchestration import (
     UploadRegistrationResult,
     normalize_original_filename,
 )
+from studyreg.worker.retry import RetryAllocationService
 
 __all__ = [
     "ALLOWED_UPLOAD_INTENT_TRANSITIONS",
@@ -39,6 +40,7 @@ __all__ = [
     "InvalidStateTransitionError",
     "LeaseOwnershipError",
     "RegistrationIntegrityError",
+    "RetryAllocationService",
     "ServiceError",
     "TransactionAResult",
     "UploadIntentLifecycleService",

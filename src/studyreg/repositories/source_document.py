@@ -9,11 +9,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from studyreg.models import ProcessingStatus, SourceDocument
+from studyreg.models import DocumentPage, ProcessingStatus, SourceDocument
 from studyreg.repositories.exceptions import (
     RecordNotFoundError,
     raise_translated_integrity_error,
 )
+
+_SENTINEL = object()
 
 
 class SourceDocumentRepository:
@@ -114,3 +116,76 @@ class SourceDocumentRepository:
         updated = self.get_by_id(session, source_document_id, populate_existing=True)
         assert updated is not None
         return updated
+
+    def update_committed_state(
+        self,
+        session: Session,
+        source_document_id: uuid.UUID,
+        *,
+        processing_status: ProcessingStatus | str,
+        active_ingestion_job_id: uuid.UUID,
+        last_committed_status: ProcessingStatus | str,
+        active_preview_generation: str,
+        expected_statuses: Sequence[ProcessingStatus | str] | None = None,
+        page_count: int | None = None,
+    ) -> SourceDocument | None:
+        """Atomically update committed document pointers and status without committing."""
+        target_status = ProcessingStatus(processing_status).value
+        committed_status = ProcessingStatus(last_committed_status).value
+        predicates = [SourceDocument.id == source_document_id]
+        if expected_statuses is not None:
+            normalized = tuple(ProcessingStatus(status).value for status in expected_statuses)
+            predicates.append(SourceDocument.processing_status.in_(normalized))
+
+        values: dict[str, object] = {
+            "processing_status": target_status,
+            "active_ingestion_job_id": active_ingestion_job_id,
+            "last_committed_status": committed_status,
+            "active_preview_generation": active_preview_generation,
+            "updated_at": func.now(),
+        }
+        if page_count is not None:
+            values["page_count"] = page_count
+
+        stmt = update(SourceDocument).where(*predicates).values(**values)
+        try:
+            result = session.execute(stmt, execution_options={"synchronize_session": False})
+        except IntegrityError as exc:
+            raise_translated_integrity_error(
+                exc,
+                context="SourceDocument committed state update",
+            )
+
+        if result.rowcount != 1:
+            return None
+
+        updated = self.get_by_id(session, source_document_id, populate_existing=True)
+        assert updated is not None
+        return updated
+
+    def list_committed_documents(
+        self,
+        session: Session,
+        *,
+        after_id: uuid.UUID | None = None,
+        limit: int = 100,
+    ) -> list[SourceDocument]:
+        """Return committed SourceDocuments (`active_preview_generation IS NOT NULL`) by ID."""
+        stmt = select(SourceDocument).where(SourceDocument.active_preview_generation.is_not(None))
+        if after_id is not None:
+            stmt = stmt.where(SourceDocument.id > after_id)
+        stmt = stmt.order_by(SourceDocument.id.asc()).limit(limit)
+        return list(session.scalars(stmt).all())
+
+    def list_pages(
+        self,
+        session: Session,
+        source_document_id: uuid.UUID,
+    ) -> list[DocumentPage]:
+        """Return ordered DocumentPage records for `source_document_id`."""
+        stmt = (
+            select(DocumentPage)
+            .where(DocumentPage.source_document_id == source_document_id)
+            .order_by(DocumentPage.page_number.asc())
+        )
+        return list(session.scalars(stmt).all())

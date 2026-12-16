@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from studyreg.models import IngestionJob, IngestionJobStatus
 from studyreg.repositories import IngestionJobRepository
+from studyreg.repositories.ingestion_job import MAX_LEASE_DURATION_SECONDS
 from studyreg.services.exceptions import (
     EntityNotFoundError,
     InvalidStateTransitionError,
@@ -18,26 +19,77 @@ from studyreg.services.exceptions import (
 from studyreg.services.upload_intent_service import _require_aware_lease, _require_worker_id
 
 
+def validate_lease_duration_seconds(lease_duration_seconds: int) -> int:
+    """Validate lease duration bounds in seconds without relying on host clocks."""
+    if (
+        isinstance(lease_duration_seconds, bool)
+        or not isinstance(lease_duration_seconds, int)
+        or lease_duration_seconds <= 0
+        or lease_duration_seconds > MAX_LEASE_DURATION_SECONDS
+    ):
+        raise LeaseOwnershipError(
+            "lease_duration_seconds must be an integer between 1 and "
+            f"{MAX_LEASE_DURATION_SECONDS}.",
+            error_code="INVALID_LEASE_DURATION",
+        )
+    return lease_duration_seconds
+
+
 class IngestionJobLeaseService:
     """Atomic database lease claim, renewal, expiry inspection, and release for IngestionJob."""
 
     def __init__(self, job_repo: IngestionJobRepository | None = None) -> None:
         self._job_repo = job_repo or IngestionJobRepository()
 
+    def calculate_lease_expiry(
+        self,
+        session: Session,
+        *,
+        lease_duration_seconds: int,
+    ) -> datetime:
+        """Compute lease expiry timestamp directly from PostgreSQL server `func.now()`."""
+        seconds = validate_lease_duration_seconds(lease_duration_seconds)
+        expiry = session.scalar(select(func.now() + timedelta(seconds=seconds)))
+        assert expiry is not None
+        return expiry
+
+    def _validate_expiry_inputs(
+        self,
+        session: Session,
+        *,
+        lease_expires_at: datetime | None,
+        lease_duration_seconds: int | None,
+    ) -> tuple[datetime | None, int | None]:
+        if (lease_expires_at is None) == (lease_duration_seconds is None):
+            raise LeaseOwnershipError(
+                "Provide exactly one of lease_expires_at or lease_duration_seconds.",
+                error_code="INVALID_LEASE_DURATION",
+            )
+        if lease_duration_seconds is not None:
+            return None, validate_lease_duration_seconds(lease_duration_seconds)
+        assert lease_expires_at is not None
+        return _require_aware_lease(session, lease_expires_at, require_future=True), None
+
     def claim_next_pending_job(
         self,
         session: Session,
         *,
         worker_id: str,
-        lease_expires_at: datetime,
+        lease_expires_at: datetime | None = None,
+        lease_duration_seconds: int | None = None,
     ) -> IngestionJob | None:
         """Claim the oldest unleased `'pending'` job cleanly via `SKIP LOCKED`."""
         normalized_worker = _require_worker_id(worker_id)
-        validated_lease = _require_aware_lease(session, lease_expires_at, require_future=True)
+        validated_lease, validated_seconds = self._validate_expiry_inputs(
+            session,
+            lease_expires_at=lease_expires_at,
+            lease_duration_seconds=lease_duration_seconds,
+        )
         return self._job_repo.claim_next_pending(
             session,
             worker_id=normalized_worker,
             lease_expires_at=validated_lease,
+            lease_duration_seconds=validated_seconds,
         )
 
     def claim_job(
@@ -46,17 +98,23 @@ class IngestionJobLeaseService:
         *,
         job_id: uuid.UUID,
         worker_id: str,
-        lease_expires_at: datetime,
+        lease_expires_at: datetime | None = None,
+        lease_duration_seconds: int | None = None,
         reclaim_expired: bool = False,
     ) -> IngestionJob:
         """Claim a specific `'pending'` job (or expired `'processing'` job if permitted)."""
         normalized_worker = _require_worker_id(worker_id)
-        validated_lease = _require_aware_lease(session, lease_expires_at, require_future=True)
+        validated_lease, validated_seconds = self._validate_expiry_inputs(
+            session,
+            lease_expires_at=lease_expires_at,
+            lease_duration_seconds=lease_duration_seconds,
+        )
         claimed = self._job_repo.claim_by_id(
             session,
             job_id,
             worker_id=normalized_worker,
             lease_expires_at=validated_lease,
+            lease_duration_seconds=validated_seconds,
             reclaim_expired=reclaim_expired,
         )
         if claimed is not None:
@@ -86,16 +144,22 @@ class IngestionJobLeaseService:
         *,
         job_id: uuid.UUID,
         worker_id: str,
-        new_lease_expires_at: datetime,
+        new_lease_expires_at: datetime | None = None,
+        lease_duration_seconds: int | None = None,
     ) -> IngestionJob:
         """Extend heartbeat & lease only if `worker_id` still holds an unexpired lease."""
         normalized_worker = _require_worker_id(worker_id)
-        validated_lease = _require_aware_lease(session, new_lease_expires_at, require_future=True)
+        validated_lease, validated_seconds = self._validate_expiry_inputs(
+            session,
+            lease_expires_at=new_lease_expires_at,
+            lease_duration_seconds=lease_duration_seconds,
+        )
         renewed = self._job_repo.renew_lease(
             session,
             job_id,
             worker_id=normalized_worker,
             new_lease_expires_at=validated_lease,
+            lease_duration_seconds=validated_seconds,
         )
         if renewed is not None:
             return renewed

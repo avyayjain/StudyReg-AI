@@ -20,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from studyreg.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from studyreg.models.enums import IngestionJobStatus
+from studyreg.models.enums import IngestionJobStatus, IngestionJobType
 from studyreg.models.validators import sanitize_error_message, validate_optional_worker_id
 
 if TYPE_CHECKING:
@@ -37,6 +37,15 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "source_document_id",
             "attempt_number",
             name="uq_ingestion_jobs_doc_attempt",
+        ),
+        UniqueConstraint(
+            "id",
+            "source_document_id",
+            name="uq_ingestion_jobs_id_source_doc",
+        ),
+        CheckConstraint(
+            "job_type IN ('initial_ingestion', 'reingestion', 'preview_repair')",
+            name="job_type_valid",
         ),
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'failed')",
@@ -58,12 +67,24 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_ingestion_jobs_source_document_id", "source_document_id"),
         Index("ix_ingestion_jobs_status", "status"),
         Index("ix_ingestion_jobs_status_lease_expires", "status", "lease_expires_at"),
+        Index(
+            "uq_ingestion_jobs_one_active_per_doc",
+            "source_document_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'processing')"),
+        ),
     )
 
     source_document_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("studyreg.source_documents.id", ondelete="RESTRICT"),
         nullable=False,
+    )
+    job_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default=IngestionJobType.INITIAL_INGESTION.value,
+        server_default=text("'initial_ingestion'"),
     )
     status: Mapped[str] = mapped_column(
         String(32),
@@ -87,7 +108,10 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
-    source_document: Mapped[SourceDocument] = relationship("SourceDocument")
+    source_document: Mapped[SourceDocument] = relationship(
+        "SourceDocument",
+        foreign_keys="[IngestionJob.source_document_id]",
+    )
     events: Mapped[list[IngestionEvent]] = relationship(
         "IngestionEvent",
         back_populates="ingestion_job",
@@ -95,6 +119,7 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("job_type", IngestionJobType.INITIAL_INGESTION.value)
         kwargs.setdefault("status", IngestionJobStatus.PENDING.value)
         kwargs.setdefault("attempt_number", 1)
         super().__init__(**kwargs)
@@ -117,6 +142,10 @@ class IngestionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             and self.completed_at < self.started_at
         ):
             raise ValueError("completed_at cannot be earlier than started_at.")
+
+    @validates("job_type")
+    def _validate_job_type(self, _key: str, value: str | IngestionJobType) -> str:
+        return IngestionJobType(value).value
 
     @validates("status")
     def _validate_status(self, _key: str, value: str | IngestionJobStatus) -> str:

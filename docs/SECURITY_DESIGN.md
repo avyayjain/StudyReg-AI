@@ -1,67 +1,73 @@
-# StudyReg AI — Security, Privacy & Reliability Design
+# StudyReg AI — Security, Identity, Authorization & Reliability Design
 
-- **Document Status:** Draft v1.1 (Phase 1 Backend Blueprint)
-- **Baseline Implemented in Phase 0 & Phase 1 Stage 2:** Secrets/Settings guardrails, fail-closed `ADMIN_API_TOKEN` bearer authentication (`require_admin`), least-privilege DB role separation (`studyreg_app` vs. `studyreg_migrator`), `validate_storage_key`, `validate_sha256_checksum`, `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, sanitized FastAPI error handlers, and safe local PDF upload orchestration/endpoint (`POST /api/v1/admin/documents/upload`).
-- **Remaining Planned for Phase 1:** CORS allowlist, PDF parsing/PyMuPDF structure isolation, request rate limiting, and telemetry/feedback redaction.
-
----
-
-## 1. Authentication & Authorization Boundaries
-
-| Caller / Endpoint Scope | Phase 0 Implemented | Phase 1 Planned Control | Future (Phase 2/3) |
-| :--- | :--- | :--- | :--- |
-| **Health Probes** (`/health/live`, `/health/ready`) | Public, non-sensitive payloads only | Keep public without DB credentials/diagnostics | Same |
-| **Student Read / Q&A** (`regulations`, `versions`, `documents`, `pages/*/preview`, `query`, `citations`, `feedback`) | Not yet implemented | Anonymous public read-only corpus access protected by rate limiting; strict no-write boundary on regulations/documents | Optional campus SSO / RBAC if internal draft regulations are hosted |
-| **Admin Ingestion & Management** (`/api/v1/admin/*`) | Bearer auth implemented for `POST /api/v1/admin/documents/upload` | Centralized `Depends(require_admin)` (`src/studyreg/api/dependencies/admin.py`) reading app-scoped `ADMIN_API_TOKEN` (`SecretStr`, optional, no default): fails closed with `503` if unset/blank, accepts only `Authorization: Bearer <token>` via `secrets.compare_digest()`, returns `401` (`WWW-Authenticate: Bearer`) otherwise, never logs/exposes tokens, and rejects tokens in query/cookies/form fields | University OIDC / Shibboleth SSO with RBAC (`Student`, `Advisor`, `Admin`) |
-
-- **CORS Policy (Planned Phase 1):** Explicit origin allowlist in backend settings matching the React/Vite origin (`http://localhost:5173` in local dev; HTTPS origin in deployment) — never wildcard `*` on credentialed/admin endpoints.
+- **Document Status:** Revised v2.0 (Phase 1C Multi-Program Auth, Cache & Scalability Security)
+- **Implemented Baseline (Phase 0 – Stage 2C-C3):** Secrets/Settings guardrails, fail-closed `ADMIN_API_TOKEN` bootstrap dependency (`require_admin` on `POST /api/v1/admin/documents/upload`), least-privilege DB role separation (`studyreg_app` vs. `studyreg_migrator`), `validate_storage_key`, `validate_sha256_checksum`, `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, sanitized FastAPI error handlers, sentinel lock exclusion, and bounded storage reconciliation.
+- **Planned Extensions:** Configurable OIDC/OAuth2 `IdentityProvider`, multi-program `AuthorizationPolicy` (Phase 1D), `security_audit_logs`, distributed rate limiting, and S3-compatible IAM boundary (Stage 2).
 
 ---
 
-## 2. Database Role Separation & Transaction Ownership
+## 1. Identity, Authentication & Authorization Separation
 
-- **PostgreSQL 15 Least-Privilege Roles (Implemented & Verified):**
-  - `studyreg_app`: Runtime role used exclusively by FastAPI and background ingestion workers; permitted `USAGE` on schema `studyreg` and `SELECT, INSERT, UPDATE, DELETE` on application tables, **no `CREATE` DDL or table ownership**.
-  - `studyreg_migrator`: Schema owner used exclusively by Alembic migrations (`for_migration=True`).
-  - `postgres`: Prohibited in runtime/migration `.env` settings (`Settings` validator rejects `'postgres'`).
-- **Transaction Boundaries (`src/studyreg/db/session.py`):**
-  - FastAPI routes inject `Session` via `Depends(get_db_session)`; background tasks use `with db_session() as session:`.
-  - Repositories execute queries and `session.flush()` only; Application Services explicitly call `session.commit()`. Any unhandled exception rolls back (`session.rollback()`) and closes cleanly.
-  - Pool connections are strictly capped per process (`DB_POOL_SIZE + DB_MAX_OVERFLOW <= 10`, `pool_pre_ping=True`, `hide_parameters=True`).
-- **Historical Data Protection:** Foreign keys use `ON DELETE RESTRICT` across `regulations`, `regulation_versions`, `source_documents`, `document_pages`, `sections`, `paragraphs`, `document_tables`, `chunks`, `chunk_elements`, `ingestion_jobs`, and `ingestion_events` so historical regulations and audit trails cannot be silently cascade-deleted.
+StudyReg AI strictly separates **Authentication** (*who is calling?*) from **Authorization** (*which programs, visibilities, and actions may they perform?*):
 
----
-
-## 3. Untrusted PDF Upload & File Storage Security
-
-Every uploaded PDF is treated as untrusted input:
-1. **Type & Size Enforcement:** `POST /api/v1/admin/documents/upload` reads `UploadFile` incrementally in fixed 64 KiB chunks into `UploadOrchestrationService` and closes the file stream in `finally` (note: Starlette's multipart parser spools the incoming request body into `SpooledTemporaryFile` before the route handler executes, so route chunking avoids reading the whole file into a single Python `bytes` buffer rather than preventing upstream multipart spooling). Enforce configurable size limit (`<= 50 MiB` default, `413` on excess) and `%PDF-` magic bytes (`415` on failure) inside `LocalDocumentStorage`; PyMuPDF parse inspection runs in subsequent ingestion stages. Never trust client `Content-Type` or filename extension alone.
-2. **Filename & Path Traversal Prevention:** Never construct disk paths from client `original_filename`. Generate UUID-based relative `storage_key`s (`documents/{version_id}/{doc_id}.pdf` and `pages/{doc_id}/page_{p:04d}.png`) validated through `validate_storage_key()` and enforced in PostgreSQL by `ck_source_documents_storage_key_safe`. Resolve disk paths strictly inside configured `DOCUMENT_STORAGE_DIR` / `DATA_DIR` / `TEMP_STORAGE_DIR` and verify `.resolve().is_relative_to(base_dir)`.
-3. **Active Content Isolation & Cleanup:** Disable/ignore PDF JavaScript/embedded launch actions during PyMuPDF/Docling extraction; delete scratch 300 DPI OCR images immediately in `finally` blocks to keep temp storage clean within the **10 GB** limit.
-4. **Prompt Injection Boundary:** Extracted PDF text and tables are wrapped in XML delimiters (`<regulation_context>`) with system instructions treating regulation text strictly as untrusted data.
+1. **Configurable `IdentityProvider` (OIDC / OAuth2 — No Vendor Lock-In):**
+   - Production authentication verifies `Authorization: Bearer <jwt>` against configurable `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, and cached remote JWKS keys without assuming HTW SSO or any fixed university vendor.
+   - **Initial Pilot Policy (Login Required by Default):** `AUTH_ALLOW_ANONYMOUS_PUBLIC=False` is the strict default for the initial pilot; unauthenticated requests to domain endpoints fail closed with `401 Unauthorized`. Anonymous access must be **explicitly enabled** via institutional configuration (`AUTH_ALLOW_ANONYMOUS_PUBLIC=True`). **`Regulation.visibility == 'public'` alone NEVER grants anonymous query permission.**
+   - Validates signature, `iss`, `aud`, `exp`, and `nbf` (clock skew `<= 60s`). Missing/invalid/expired tokens fail closed with `401 Unauthorized` (`WWW-Authenticate: Bearer`) and sanitized JSON (`{"detail": "Request failed."}`).
+   - Local development supports an explicit `DevTokenIdentityProvider` (`AUTH_PROVIDER="dev"`), **rejected at Settings validation when `APP_ENV="production"`**.
+2. **Strict Identity Separation (`User` vs. `Worker Service` vs. `DB Roles` vs. `ADMIN_API_TOKEN`):**
+   - **PostgreSQL Database Roles (`studyreg_app`, `studyreg_migrator`):** Connection-layer SQL roles governing table/schema privileges only. **`studyreg_app` must never be treated or used as a worker or user authentication identity.**
+   - **Human User Identity (`actor_type="human_user"`):** Authenticated via `IdentityProvider` `(issuer, external_subject)` mapped to `users` and multi-program `user_program_memberships`.
+   - **Worker Service Identity (`actor_type="worker_service"` / `"reconciler_job"`):** Workers authenticate internal machine-to-machine HTTP calls with dedicated **scoped service-to-service credentials** (OIDC Client Credentials JWT with narrow `service_worker` scopes or mTLS), distinct from human users and DB roles, while carrying per-process `worker_id` for PostgreSQL job lease fencing and connecting to PostgreSQL via least-privilege `studyreg_app` (with independent read/write SQL scope discipline). Workers must never impersonate human users or hold `Platform Administrator` / `ADMIN_API_TOKEN` privileges.
+   - **Bootstrap `ADMIN_API_TOKEN`:** Retained strictly as a fail-closed **bootstrap / break-glass fallback** for initial setup/recovery (`actor_type="break_glass_token"`), never for general user authentication or routine multi-program administration.
 
 ---
 
-## 4. PII Protection Across Logs, Errors & External Providers
+## 2. User Roles & Program-Level Access Matrix
 
-- **Single Source of Truth (`src/studyreg/security/pii.py`):**
-  - `scrub_pii()` deterministically masks email addresses (`[REDACTED_EMAIL]`), German/international phone numbers (`[REDACTED_PHONE]`), strict ASCII supported-country MOD-97 IBANs (`[REDACTED_IBAN]`), and contextual student/matriculation IDs (`[REDACTED_STUDENT_ID]`) without mutating inputs or storing modified regulation text.
-  - *Honest limitation:* Regex/checksum scrubbing reduces PII exposure risk significantly, **but does not guarantee complete anonymization** (e.g., free-form names or unstructured home addresses).
-- **Logging (`src/studyreg/security/logging.py`):**
-  - `PIISafeLoggingFilter` (installed idempotently on `studyreg`, `studyreg.api`, and active descendant/non-root ancestor handlers in `create_app()`) scrubs log messages, `args`, structured `extra` dicts/lists, `exc_info`, `exc_text`, and `stack_info` without recursive logging, replacing failed redactions with static fallback markers.
-- **Outbound LLM Boundary (`src/studyreg/providers/boundary.py`):**
-  - Any external LLM call (`eu_api`) must first construct an `OutboundLLMRequest` via `prepare_outbound_llm_request()`, scrubbing only `role == "user"` turns while leaving `system_prompt`, `system`/`assistant` turns, retrieved regulation `context_chunks`, and original internal student questions intact. Failure raises `ProviderExecutionError(..., error_code="OUTBOUND_SCRUB_ERROR") from None` with raw cause chaining suppressed.
-- **Phase 1 Cleanup Note:** Consolidate `_BEARER_OR_HEADER_PATTERN` and `sanitize_error_message()` under `studyreg.security` (keeping backward-compatible re-exports in `studyreg.models.validators`) to remove current helper duplication.
+Authorization resolves from `users` (`global_role`) + `user_program_memberships` (per-`study_program_id` `program_role`, supporting users enrolled or employed in **multiple programs simultaneously**):
+
+| Capability / Action | Public Guest *(Optional Config)* | `Student` | `Faculty / Lecturer` | `Program Coordinator` *(Assigned Programs)* | `Platform Administrator` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **List / Select Authorized Programs** | Only if `AUTH_ALLOW_ANONYMOUS_PUBLIC=True` (`public` only) | Assigned + `public` programs | Assigned + `public` programs | Assigned + `public` programs | All programs |
+| **Query RAG (`POST /api/v1/query`) & View Citations/Previews** | Denied by default (`401`); `public` only if `AUTH_ALLOW_ANONYMOUS_PUBLIC=True` | `public` + `program_members` docs for enrolled program(s) | `public` + `program_members` + `staff_only` docs for affiliated program(s) | Up to `staff_only` + coordinator drafts for **assigned programs only** | All visibilities across all programs |
+| **Submit Answer Feedback** | Only if anonymous public Q&A explicitly enabled | Yes (for authorized queries) | Yes | Yes | Yes |
+| **View Ingestion Jobs / OCR Warnings** | No (`401`/`403`) | No (`403`) | Read-only status for affiliated programs | Full diagnostics for **assigned programs** | Full system diagnostics |
+| **Upload / Re-Ingest / Activate Versions (`program_specific` & `shared`)** | No | No | No | **Assigned programs only** (`institution_wide` forbidden unless Platform Admin) | All programs & `institution_wide` |
+| **Create/Archive `StudyProgram`, Assign Coordinators, Reconcile Storage** | No | No | No | No (`403`) | **Yes** |
+
+**Cross-Program Enforcement Guarantees:**
+1. **`Program Coordinator` Isolation:** Coordinating `MPMD` grants **zero** write/draft-read authority over `MBS` or `institution_wide` regulations. Modifying a `shared` regulation requires coordinator membership on **all** linked programs (or `Platform Administrator` approval).
+2. **Every Endpoint Enforces AuthZ:** `POST /api/v1/query`, `GET /api/v1/citations/{chunk_id}`, `GET /api/v1/documents/{id}/pages/{page}/preview`, and all `/admin/*` endpoints independently re-check `AuthorizationPolicy` before reading PostgreSQL rows, Redis cache hits, or PNG previews.
 
 ---
 
-## 5. Rate Limiting, Provider Reliability & Idempotent Ingestion
+## 3. Preventing Cross-Program Leakage & Cache Poisoning
 
-- **Rate Limiting Strategy (MVP Without Redis):** Apply lightweight ASGI/FastAPI in-process sliding-window or token-bucket rate limiting per client IP on expensive endpoints (`/api/v1/query`, `/api/v1/feedback`, `/api/v1/admin/*`), returning `429 Too Many Requests` with `Retry-After` cleanly.
-- **Provider Timeouts & Error Scrubbing:** All provider calls honor `EMBEDDING_TIMEOUT_SECONDS` / `LLM_TIMEOUT_SECONDS` (`(0, 300.0]`). Timeouts and vendor HTTP errors translate into `ProviderTimeoutError` / `ProviderExecutionError`, whose messages pass through `_scrub_provider_message()` (stripping URLs, query secrets, bearer headers, paths, and PII). API handlers translate these to safe `503` / `504` JSON responses (`detail` without stack traces or internal URLs).
-- **Idempotent Ingestion, Filesystem/DB Consistency & Reconciliation:**
-  - PostgreSQL and the local filesystem do **not** share an atomic two-phase transaction; DB rollbacks never reverse filesystem writes.
-  - Uploads assign a server-generated `upload_uuid`, hold an exclusive OS lock on a stable sentinel `{upload_uuid}.lock` (never unlinked while active to avoid POSIX inode races), stream/validate `{upload_uuid}.tmp`, commit a durable Phase 1 `upload_intents` record (`status='promoting'`, `expected_sha256`, `lease_expires_at`) **before** promoting to `DOCUMENT_STORAGE_DIR/`, fence Transaction A with `WHERE status='promoting'`, and release `.lock` only after Transaction A completes (reclaiming only `.tmp` payloads on failure). Duplicate byte-identical uploads within a `RegulationVersion` fail via `uq_source_documents_version_checksum` (`409`), and staged previews promote to `DATA_DIR/pages/{source_document_id}/` immediately before Transaction C completion.
-  - Preview endpoints verify permanent PNG existence/readability before serving and never silently serve missing or corrupted artifacts.
-  - Idempotent reconciliation (`docs/INGESTION_DESIGN.md` Sections 3–5, supporting `--dry-run` and concurrent-runner `SKIP LOCKED` safety) handles promoted-preview/Transaction-C-rollback orphans (Scenario A), missing/corrupted completed previews (`degraded` status + repair, Scenario B), crashed-worker scratch cleanup (Scenario C), and `'promoting' → 'cleanup_pending' → 'cleaned'` crash recovery for pre-Transaction-A promoted PDFs. Deletion requires **both** verified lack of active ownership/lease (`.lock` / `upload_intents` / `IngestionJob` DB lease) and a conservative grace threshold, verifies `expected_sha256` before any delete (stopping on mismatch), reconciles `upload_intents` back to `'registered'` if a `SourceDocument` exists, and **never auto-deletes** historical PDFs or unverified files lacking an abandoned `upload_intents` record (`ON DELETE RESTRICT` enforced).
-  - Manual retries (`POST /api/v1/admin/documents/{id}/reingest`) allocate `attempt_number + 1` and clean previously committed derived rows in reverse FK dependency order (`chunk_embeddings` → `chunk_elements` → `chunks` → `document_tables` → `paragraphs` → `sections` → `document_pages`).
+- **SQL Pre-Filtering (`RetrieverProvider`):** Retrieval joins `chunks → source_documents → regulation_versions → regulations` and enforces `program_regulation_applicability` (`program_specific` + linked `shared`) or `institution_wide` (`r.institution == program.institution`) **plus** `r.visibility IN caller_permitted_visibilities`. Unrelated programs never enter vector or FTS candidate sets.
+- **Scoped RedisVL Cache Keys (`SemanticCacheProvider`):** Every lookup/store binds exact pre-filters for `(program_id, effective_scope_hash, permission_scope_hash, language, corpus_fingerprint, embedding_model, llm_model, prompt_version)`.
+  - A `Student` and `Faculty` querying different visibility scopes receive distinct `permission_scope_hash` partitions.
+  - A cache hit returns citation IDs whose document/program visibility is re-verified against the caller's principal before returning.
+  - Personalized/PII queries, multi-turn history requests, `admin_only`/draft documents, and failed citation verifications are **never cached** (`is_cacheable = False`).
+- **Instant Version Invalidation (No Cross-System 2PC):** Document commits (Transaction C), version activations, and applicability updates advance `StudyProgram.corpus_fingerprint` **inside the same ACID PostgreSQL transaction**. Because every cache lookup includes the committed fingerprint, old cache entries immediately become unreachable (`O(1)`); active Redis deletion executes asynchronously as best-effort cleanup, and Redis outage falls back cleanly to PostgreSQL RAG.
+
+---
+
+## 4. Security Audit Logging (`security_audit_logs`)
+
+Persist append-only, PII-scrubbed audit records (`ON DELETE RESTRICT`) for:
+- Authentication rejections (sampled/rate-limited against log flooding) and break-glass token invocations.
+- User role updates and `UserProgramMembership` grants/revocations/expiries.
+- `StudyProgram` creation/archival and `ProgramRegulationApplicability` links.
+- PDF upload, version creation/activation, flow B re-ingestion, document archive/deletion attempts, and reconciliation runs.
+- Never log JWTs, `ADMIN_API_TOKEN`, DB URLs, passwords, or raw student PII in `sanitized_details`.
+
+---
+
+## 5. Preserved Core Database, Upload, PII & Resilience Safeguards
+
+- **PostgreSQL Role Separation & Pool Safety:** Runtime `studyreg_app` (`USAGE`, DML only, zero DDL) vs. `studyreg_migrator` (schema owner) vs. prohibited `postgres`. Keep `DB_POOL_SIZE + DB_MAX_OVERFLOW <= 10` per process; use PgBouncer transaction pooling (`prepare_threshold=None`) when scaling multi-replica deployments.
+- **Untrusted PDF Storage Boundary:** Chunked upload streaming, configurable size cap (`413`), `%PDF-` magic byte verification (`415` at both staging finalization and permanent promotion), server-generated UUID `storage_key`s (`validate_storage_key()` + `ck_source_documents_storage_key_safe`), `DOCUMENT_STORAGE_DIR` / `DATA_DIR` traversal checks, disabled PDF JS execution, and S3 IAM least-privilege prefix isolation (`If-None-Match: *`) in Stage 2.
+- **PII Protection & Outbound LLM Boundary:** `scrub_pii()` (`[REDACTED_EMAIL]`, `[REDACTED_PHONE]`, strict MOD-97 `[REDACTED_IBAN]`, `[REDACTED_STUDENT_ID]`), `PIISafeLoggingFilter` across `studyreg` and `studyreg.api` descendant/ancestor handlers, `_scrub_provider_message()`, and `prepare_outbound_llm_request()` before `eu_api` network calls (leaving `<regulation_context>` un-scrubbed). Consolidate duplicated header-redaction patterns under `studyreg.security` in Phase 1D/1E.
+- **CORS & Rate Limiting:** Explicit React origin allowlist (never wildcard `*` on auth routes); per-IP/per-user sliding-window rate limits (in-process in Stage 1, Redis-backed in Stage 2) returning `429` with `Retry-After`.
+- **Reconciliation & Crash Safety:** Idempotent `ReconciliationService` (`--dry-run`) with single-host sentinel `.lock` safety in Stage 1 and PostgreSQL lease-fenced `generations/{job_id}/` cleanup in Stage 2 S3 mode; never deletes historical PDFs or `ON DELETE RESTRICT` audit history.

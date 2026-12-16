@@ -220,6 +220,18 @@ class Settings(BaseSettings):
     MAX_WORKERS: int = Field(default=2, gt=0)
     CPU_THREAD_LIMIT: int = Field(default=4, gt=0)
 
+    # --- Ingestion Worker & Lease Controls ------------------------------------
+    WORKER_LEASE_SECONDS: int = Field(default=300, gt=0, le=86400)
+    WORKER_HEARTBEAT_INTERVAL_SECONDS: int = Field(default=60, gt=0, le=86400)
+    WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.0, le=300.0)
+    INGESTION_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=20)
+    WORKER_CANDIDATE_SCAN_BATCHES: int = Field(default=10, ge=1, le=100)
+    WORKER_CANDIDATE_BATCH_SIZE: int = Field(default=10, ge=1, le=100)
+    WORKER_CONTENTION_CACHE_SIZE: int = Field(default=256, ge=1, le=10000)
+    WORKER_MAX_CONTENTION_BACKOFF_SECONDS: float = Field(default=30.0, gt=0.0, le=3600.0)
+    RECONCILIATION_GRACE_SECONDS: int = Field(default=3600, ge=1, le=604800)
+    RECONCILIATION_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
+
     @field_validator("APP_ENV", "EMBEDDING_PROVIDER", "LLM_PROVIDER", mode="before")
     @classmethod
     def _normalize_enum_strings(cls, value: object) -> object:
@@ -242,13 +254,38 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("EMBEDDING_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", mode="before")
+    @field_validator(
+        "EMBEDDING_TIMEOUT_SECONDS",
+        "LLM_TIMEOUT_SECONDS",
+        "WORKER_POLL_INTERVAL_SECONDS",
+        "WORKER_MAX_CONTENTION_BACKOFF_SECONDS",
+        mode="before",
+    )
     @classmethod
     def _validate_finite_timeout_input(cls, value: object) -> object:
         if isinstance(value, bool):
-            raise ValueError("Provider timeout must be a positive number, not a boolean.")
+            raise ValueError("Duration setting must be a positive number, not a boolean.")
         if isinstance(value, (int, float)) and not math.isfinite(float(value)):
-            raise ValueError("Provider timeout must be a finite number.")
+            raise ValueError("Duration setting must be a finite number.")
+        return value
+
+    @field_validator(
+        "WORKER_LEASE_SECONDS",
+        "WORKER_HEARTBEAT_INTERVAL_SECONDS",
+        "INGESTION_MAX_ATTEMPTS",
+        "WORKER_CANDIDATE_SCAN_BATCHES",
+        "WORKER_CANDIDATE_BATCH_SIZE",
+        "WORKER_CONTENTION_CACHE_SIZE",
+        "RECONCILIATION_GRACE_SECONDS",
+        "RECONCILIATION_BATCH_SIZE",
+        mode="before",
+    )
+    @classmethod
+    def _reject_boolean_worker_ints(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError(
+                "Worker configuration count/duration must be an integer, not a boolean."
+            )
         return value
 
     @field_validator("LOG_LEVEL", mode="before")
@@ -340,6 +377,14 @@ class Settings(BaseSettings):
         if self.EU_API_BASE_URL is not None:
             _validate_eu_api_base_url(self.EU_API_BASE_URL)
 
+        return self
+
+    @model_validator(mode="after")
+    def _validate_worker_settings(self) -> Settings:
+        if self.WORKER_HEARTBEAT_INTERVAL_SECONDS >= self.WORKER_LEASE_SECONDS:
+            raise ValueError(
+                "WORKER_HEARTBEAT_INTERVAL_SECONDS must be less than WORKER_LEASE_SECONDS."
+            )
         return self
 
     def get_sqlalchemy_url(self, *, for_migration: bool = False) -> URL:

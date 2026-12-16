@@ -1,184 +1,167 @@
-# StudyReg AI — System Architecture & Backend Blueprint
+# StudyReg AI — System Architecture & Platform Blueprint
 
-- **Document Status:** Draft v1.2 (Phase 1 Backend Architecture Design)
-- **Architecture Style:** Standalone React SPA (`TypeScript` + `Vite` + `Tailwind CSS`) + FastAPI Modular Monolith Backend + PostgreSQL 15 / `pgvector` 1.0.0 Store
-
----
-
-## 1. Architectural Philosophy & Development Environment Constraints
-
-StudyReg AI is engineered around four non-negotiable constraints:
-
-1. **Multimodal, Page-Aware Ingestion:** A German *Prüfungsordnung* cannot be treated as flat text. Every PDF page is individually inspected and routed across native layout extraction, structured table serialization, diagram/figure indexing, or German/English OCR.
-2. **Traceability-First RAG:** Every stored chunk carries immutable provenance (`source_document_id`, `page_start`, `page_end`, `section_id`, `chunk_index`) linked back via `chunk_elements` to verbatim `paragraphs` and `document_tables` rows. Generation binds citations to ephemeral context IDs (`[C1]..[Cn]`) verified deterministically before delivery.
-3. **Pragmatic Modular Monolith (No Premature Distribution):** FastAPI hosts API routing, orchestration, ingestion triggers, and retrieval in a modular monolith (`src/studyreg/`). Microservices, Redis, Celery, Kubernetes, and external vector databases are explicitly excluded under our CPU-first workstation constraints (Windows 11, Python 3.11, 16 GB RAM, NVIDIA MX330 2 GB VRAM, 10 GB storage budget).
-4. **Honest Phase Separation:** Only Phase 0 foundation modules are currently implemented; Phase 1 ingestion, retrieval, and domain REST endpoints are designed here as implementation blueprints and are **not** yet active.
+- **Document Status:** Revised v2.0 (Phase 1C Modular Multi-Program Architecture)
+- **Architecture Style:** Standalone React SPA + FastAPI Modular Monolith (Clean Architecture / Ports & Adapters) + PostgreSQL 15 / `pgvector` 1.0.0 + Optional Redis Stack (`SemanticCache`) + Pluggable Storage (`Local` / S3)
+- **Related ADRs:** [ADR-0001](./adr/0001-modular-architecture-and-provider-abstractions.md), [ADR-0002](./adr/0002-redis-semantic-caching.md), [ADR-0003](./adr/0003-program-scoped-data-and-retrieval.md), [ADR-0004](./adr/0004-authentication-and-authorization.md), [ADR-0005](./adr/0005-horizontal-scalability-and-shared-storage.md)
 
 ---
 
-## 2. Current Implementation Inventory vs. Phase 1 Planned Components
+## 1. Architectural Vision & Evolution Principles
 
-Inspecting `src/studyreg/` directly establishes the exact starting baseline:
+StudyReg AI is evolving from a single-program regulation assistant into a **modular, horizontally scalable, multi-program university platform**:
 
-| Layer / Module | Current State in `src/studyreg/` | Implementation Status | Planned in Phase 1 |
-| :--- | :--- | :--- | :--- |
-| **Config** | `config/settings.py` (`Settings`, `get_settings()`, strict validation) | **Implemented** | Add CORS origins, upload size limits, and admin auth settings |
-| **Database Core** | `db/base.py`, `db/session.py`, `db/health.py`, Alembic `fc5fc3b6f6dc` | **Implemented** | Add Phase 1 migration for FTS (`tsvector` + GIN), HNSW index, `query_logs`, `feedback` |
-| **ORM Models** | 12 models (`regulations`, `regulation_versions`, `source_documents`, `document_pages`, `sections`, `paragraphs`, `document_tables`, `chunks`, `chunk_elements`, `chunk_embeddings`, `ingestion_jobs`, `ingestion_events`) | **Implemented** | Add `QueryLog` and `AnswerFeedback` ORM models; retain existing 12 tables intact |
-| **Providers & Boundaries** | `providers/` contracts (`EmbeddingProvider`, `LLMClient`), mocks, `factory.py`, `exceptions.py`, `boundary.py` (`OutboundLLMRequest`) | **Implemented (Mocks & Contracts)** | Implement `LocalE5EmbeddingProvider`, `LocalLLMClient`, and/or `EUAPILLMClient` |
-| **Security** | `security/pii.py` (`scrub_pii`, `is_valid_iban`), `security/logging.py` (`PIISafeLoggingFilter`), `models/validators.py` | **Implemented** | Admin token/RBAC dependency, PDF upload validator, lightweight rate limiter, deduplicate regex helpers |
-| **API & Schemas** | `api/main.py`, `api/routes/health.py` (`/health/live`, `/health/ready`), `schemas/health.py` | **Implemented (Health Only)** | Domain routes & Pydantic schemas (see [API_DESIGN.md](./API_DESIGN.md)) |
-| **Repositories** | *Does not exist yet* | **Missing** | Build `src/studyreg/repositories/` for all persistence & vector/FTS queries |
-| **Services** | `services/__init__.py` (empty) | **Empty Placeholder** | Build regulation, ingestion orchestration, RAG QA, evidence, and feedback services |
-| **Ingestion** | `ingestion/__init__.py` (empty) | **Empty Placeholder** | Build 12-stage PDF ingestion & rendering pipeline (see [INGESTION_DESIGN.md](./INGESTION_DESIGN.md)) |
-| **Retrieval** | `retrieval/__init__.py` (empty) | **Empty Placeholder** | Build bilingual FTS + pgvector hybrid search, fusion, verification, abstention (see [RAG_PIPELINE_DESIGN.md](./RAG_PIPELINE_DESIGN.md)) |
-
-### Identified Architectural Gaps & Cleanup Targets
-
-1. **Missing Telemetry & Feedback Tables:** Earlier product docs referenced `query_logs` and `feedback`, which do not exist in the 12-table Phase 0 schema. Phase 1 must add them via an explicit Alembic migration.
-2. **Deferred Search Indexes & Benchmark Gate:** `chunks` currently has no `tsv` (`TSVECTOR`) column or GIN index, and `chunk_embeddings` has `Vector(384)` without an HNSW index (intentionally deferred until Phase 1). Multilingual German/English support requires language-aware FTS configuration rather than German-only stemming, and both FTS and HNSW indexes must be reproducibly benchmarked on the Golden Dataset before Phase 1 retrieval is considered complete.
-3. **No Page Preview Storage Path Field:** `document_pages` lacks a dedicated column for rendered PNG keys; deterministic relative keys (`pages/{source_document_id}/page_{n:04d}.png` validated by `validate_storage_key`) or metadata entries in `document_pages.extraction_metadata` are needed alongside a controlled backend file-serving endpoint.
-4. **Diagram/Figure Representation:** No separate `figures` ORM table exists; extracted figure captions/OCR can be persisted in `paragraphs` + `chunks` with structured `metadata` markers alongside page PNGs.
-5. **Duplicated Sanitization Utilities:** `_BEARER_OR_HEADER_PATTERN` is duplicated in `providers/exceptions.py` and `security/logging.py`, and `sanitize_error_message` lives inside `models/validators.py`. Phase 1 cleanup should centralize text/secret sanitization under `studyreg.security` and keep re-exports in `models/validators.py`.
-6. **Authentication & CORS:** FastAPI currently has no authentication dependency, CORS middleware, or query rate limiter.
+1. **Zero Hardcoded Programs (`StudyProgram` First-Class):** Academic programs such as **MPMD**, **MBS**, and future programs exist strictly as database records linked via M:N applicability (`program_specific`, `shared`, `institution_wide`)—never hardcoded in application conditionals.
+2. **Clean Architecture / Ports & Adapters Inside a Modular Monolith:** Domain rules and application use cases depend only on Python `Protocol` ports (`EmbeddingProvider`, `LLMClient`, `SemanticCacheProvider`, `DocumentParserProvider`, `RetrieverProvider`, `RerankerProvider`, `IdentityProvider`, `DocumentStorage`). No complex external plugin framework (`entry_points`) is introduced.
+3. **PostgreSQL as Single Source of Truth + Fail-Open Optional Redis Cache:** PostgreSQL 15 (`pgvector` 1.0.0 + `tsvector`) remains the authoritative ACID store for programs, applicability, regulations, chunks, RBAC memberships, `ingestion_jobs`, and audit logs. Redis Stack (`redisvl` `SemanticCache`) is an optional, strictly scoped, fail-open cache adapter defaulting to `NoOpSemanticCache` in lightweight deployments.
+4. **Phased Scalability Without Premature Microservices:** Retain a stateless FastAPI modular monolith + decoupled worker processes with clear upgrade paths to PgBouncer, S3-compatible object storage, and read replicas.
 
 ---
 
-## 3. High-Level System Architecture & Layered Dependencies
+## 2. Current Codebase Inventory vs. Planned Phase 1C–2 Extensions
 
-### 3.1 Layered Topology
+| Layer / Package | Implemented Baseline (Phase 0 – Stage 2C-C3) | Planned Extensions (Phase 1D–2 & Stage 2+) |
+| :--- | :--- | :--- |
+| **Config** (`src/studyreg/config/`) | `Settings` (`settings.py`), DB pool safety (`<= 10`), `EU_API_BASE_URL` strict checks, worker/reconciliation settings | Add `CACHE_*`, `AUTH_*` (`OIDC_*`), `STORAGE_PROVIDER`, `S3_*`, `PARSER_PROVIDER`, provider concurrency limits |
+| **Database & Migrations** (`db/`, `alembic/`) | `f942459f5664` head: 14+ tables, composite FKs, `upload_intents`, lease-fenced `ingestion_jobs`, `source_documents` corpus/preview pointers, `query_logs`, `feedback` | Next migration (Phase 1D): `study_programs`, `program_regulation_applicability`, `users`, `user_program_memberships`, `security_audit_logs`, `corpus_fingerprints`, `regulations.applicability_scope`/`visibility`, `query_logs.study_program_id` |
+| **Domain** (`src/studyreg/domain/`) | Pure helpers partially inside services/validators | Dedicated pure-Python rules: applicability resolution, RBAC membership evaluation, `[Cx]` verification, cache-scope key builder |
+| **Providers** (`src/studyreg/providers/`) | `EmbeddingProvider`, `LLMClient`, mocks, `factory.py`, sanitized `ProviderError` hierarchy, `OutboundLLMRequest` | `LocalE5EmbeddingProvider`, `LocalLLMClient` / `EUAPILLMClient`, **`SemanticCacheProvider`** (`NoOpSemanticCache`, `RedisSemanticCacheAdapter`), provider `health_check()` & retry/semaphore wrappers |
+| **Security & Auth** (`src/studyreg/security/`) | `scrub_pii`, `is_valid_iban`, `PIISafeLoggingFilter`, `require_admin` (`ADMIN_API_TOKEN` bootstrap on upload) | **`IdentityProvider`** (OIDC/JWKS + dev adapter), **`AuthorizationPolicy`** (RBAC + multi-program checks), worker service-to-service auth, audit logger |
+| **Storage** (`src/studyreg/storage/`) | `DocumentStorage` + `LocalDocumentStorage` (upload staging, immutable PDFs, job scratch, immutable `generations/{job_id}/`, sentinel locks, bounded resumable scanners) | Stage 2: `S3DocumentStorage` implementing `DocumentStorage` for PDFs & page PNGs across multiple hosts |
+| **Ingestion & Worker** (`ingestion/`, `worker/`) | Complete worker loop (`IngestionWorker`), `SingleJobExecutor` (Flows A/B/C), `RetryAllocationService`, `ReconciliationService`, `scripts/reconcile_storage.py` | **`DocumentParserProvider`** (benchmark-gated Docling + PyMuPDF/Tesseract fallback), section/table/chunk builders, derived repositories, cache fingerprint bump on Tx C |
+| **Retrieval & RAG** (`retrieval/`) | Empty placeholder | **`RetrieverProvider`**, **`RerankerProvider`**, program-aware hybrid search, single-embed cache-first orchestration, LangGraph Phase 2B hopper |
+| **API & Frontend** (`api/`, `ui/`) | `/health/live`, `/health/ready`, `POST /api/v1/admin/documents/upload` | Full multi-program REST endpoints (`/programs*`, `/query`, `/citations`, `/preview`, `/admin/*`), React SPA |
 
-```text
-React + TypeScript + Vite + Tailwind CSS
-   │
-   │ HTTPS / REST API (planned Phase 1+ contracts; only /health/* exists in Phase 0)
-   ▼
-1. API Routes (thin FastAPI routers, HTTP status/headers, Depends injection)
-   │
-   ▼
-2. API Request / Response Schemas (Pydantic v2 contracts)
-   │
-   ▼
-3. Application Services (transaction ownership, use-case workflows, auth checks)
-   ├──► 4. Domain Logic (version precedence rules, legal bounds, citation mapping helpers)
-   ├──► 8. Ingestion Pipeline (page classify, PyMuPDF/Docling/Tesseract, chunking)
-   └──► 9. Retrieval & RAG Pipeline (hybrid FTS + pgvector, RRF, verification, abstention)
-           ├──► 5. Database Repositories (SQLAlchemy 2.x queries, no commit ownership)
-           │       └──► 6. ORM Models (12+ tables in schema `studyreg`)
-           └──► 7. Provider Adapters (`EmbeddingProvider`, `LLMClient` via factory)
+---
 
-Cross-cutting across layers 1, 3, 7, 8, 9:
-10. Security & Observability (`Settings`, `PIISafeLoggingFilter`, `scrub_pii`, `OutboundLLMRequest`)
-```
+## 3. Clean Architecture Boundaries & Dependency Flow
 
 ```mermaid
-flowchart LR
-    subgraph Client["Frontend Application (React + TypeScript + Vite + Tailwind CSS)"]
-        UI["Student Chat, Citation & PDF Preview Inspector, Admin View"]
+flowchart TB
+    subgraph External["External Clients & Infrastructure"]
+        SPA["React SPA (TypeScript + Vite + Tailwind)"]
+        IDP["Configurable OIDC / OAuth2 IdP"]
+        PG[("PostgreSQL 15 + pgvector 1.0.0")]
+        RED[("Optional Redis Stack (RediSearch)")]
+        OBJ[("Document Storage (Local FS / S3 EU)")]
+        EXT_AI["Local CPU/GPU Runtime or EU LLM API"]
     end
 
-    subgraph API["Backend API Layer (FastAPI Modular Monolith)"]
-        GW["API Router & Centralized Auth/Rate Guard"]
-        ING_API["Planned Admin Ingestion Endpoints"]
-        QRY_API["Planned Query & Citation Endpoints"]
-        SEC["Security Layer (scrub_pii, PIISafeLoggingFilter, Outbound Boundary)"]
-        SVC["Application Services (Explicit Transaction Boundaries)"]
-        RAG["Retrieval & RAG Pipeline (MVP: Deterministic / P2: LangGraph)"]
+    subgraph Core["StudyReg AI Modular Monolith (src/studyreg/)"]
+        API["1. API Controllers & Schemas (FastAPI + Pydantic v2)"]
+        APP["2. Application Use Cases (services/)"]
+        DOM["3. Domain Rules & Policies (domain/) — Pure Python"]
+        PORTS["4. Ports / Protocols (providers/, storage/, retrieval/, ingestion/, auth/)"]
+        REPO["5. SQLAlchemy Repositories (repositories/)"]
+        ADAPT["6. Concrete Adapters (E5, LLM, RedisVL/NoOp, PyMuPDF/Docling, OIDC/Dev, S3/Local)"]
     end
 
-    subgraph Ingestion["Async Ingestion Pipeline (Worker / Background Loop)"]
-        ROUTER["Page Classifier (PyMuPDF Inspector)"]
-        DOCLING["Layout & Table Extractor (Docling)"]
-        OCR["Image Preprocessor + Tesseract OCR (deu+eng)"]
-        CHUNK["Section/Paragraph/Table Chunker"]
-        RENDER["Page Image Renderer (PNG Previews)"]
-    end
-
-    subgraph Persistence["Repositories, ORM & Storage"]
-        REPO["Database Repositories (SQLAlchemy 2.x)"]
-        PG[("PostgreSQL 15 + pgvector 1.0.0 (Schema: studyreg)")]
-        FS[("Local Storage (Original PDFs & Page PNGs)")]
-    end
-
-    subgraph Providers["Provider Adapters (via factory.py)"]
-        EMB["EmbeddingProvider (Local E5 / EU API / Mock)"]
-        LLM["LLMClient (Local Runtime / EU API / Mock)"]
-    end
-
-    UI -->|"HTTPS / REST"| GW
-    GW --> ING_API
-    GW --> QRY_API
-    ING_API --> SVC
-    QRY_API --> SVC
-    SVC --> SEC
-    SVC --> REPO
-    SVC -->|"Trigger Job"| ROUTER
-    ROUTER --> DOCLING
-    ROUTER --> OCR
-    ROUTER --> RENDER
-    RENDER --> FS
-    DOCLING --> CHUNK
-    OCR --> CHUNK
-    CHUNK --> EMB
-    CHUNK --> REPO
-    SVC --> RAG
-    RAG --> EMB
-    RAG <-->|"Hybrid Search: pgvector + tsvector"| REPO
-    RAG -->|"PII-Scrubbed Outbound Request"| LLM
+    SPA -->|"HTTPS REST + Bearer JWT"| API
+    API --> APP
+    APP --> DOM
+    APP --> PORTS
+    APP --> REPO
+    ADAPT -.implements.-> PORTS
     REPO --> PG
+    ADAPT --> IDP
+    ADAPT --> RED
+    ADAPT --> OBJ
+    ADAPT --> EXT_AI
 ```
 
-### 3.2 Backend Layer Responsibilities & Dependency Rules
-
-Strict **unidirectional dependencies** prevent circular imports (`API → Services → Domain / Pipelines → Repositories → ORM Models`; cross-cutting `Config`, `Security`, and `Providers` do not import `API`, `Services`, or `Repositories`):
-
-| Layer | Responsibility | Forbidden Responsibilities |
-| :--- | :--- | :--- |
-| **1. API Routes** (`api/routes/`) | Parse path/query/body via Pydantic schemas, invoke FastAPI dependencies (`get_db_session`, auth, rate limit), call one application service, return HTTP status/response. | No raw SQL, no `session.commit()`, no chunking/LLM logic, no filesystem path handling. |
-| **2. API Schemas** (`schemas/`) | Strict Pydantic v2 validation for HTTP inputs/outputs cleanly decoupled from ORM column internals. | No database access, no business orchestration. |
-| **3. Application Services** (`services/`) | Own unit-of-work transaction boundaries (`session.commit()` / rollback), coordinate repositories, ingestion, retrieval, and authorization invariants. | No HTTP `Request`/`Response` objects, no raw FastAPI exceptions leaked with internals. |
-| **4. Domain Logic** (`domain/` or pure modules inside services) | Pure Python invariants: German/English section path formatting, regulation version active checks, citation `[Cx]` extraction & verification, abstention rules. | No SQLAlchemy `Session`, no network/file I/O. |
-| **5. Database Repositories** (`repositories/`) | Encapsulate all SQLAlchemy 2.x `select()`, `insert()`, `update()`, pgvector distance queries, and PostgreSQL `tsvector` queries; call `session.flush()` when IDs are needed. | Must **never** call `session.commit()`, `session.rollback()`, or instantiate engines. |
-| **6. ORM Models** (`models/`) | Table schema mapping, DB constraints, composite same-document FKs, field-level invariant validators in schema `studyreg`. | No service workflows, no API/provider dependencies. |
-| **7. Provider Adapters** (`providers/`) | Implement `EmbeddingProvider` and `LLMClient` protocols (`mock`, deferred `local` and `eu_api`); translate vendor timeouts/errors into `ProviderError`. | No direct SQL queries, no bypassing `prepare_outbound_llm_request` on external calls. |
-| **8. Ingestion Pipeline** (`ingestion/`) | Stateless stage processors transforming uploaded PDFs into validated pages, sections, paragraphs, tables, chunks, page PNGs, and diagnostics. | Does not manage HTTP auth or invent DB roles. |
-| **9. Retrieval & RAG Pipeline** (`retrieval/`) | Execute language detection, query embedding, metadata-filtered FTS + vector retrieval, RRF fusion, optional reranking, prompt assembly, verification, abstention. | Must never scrub retrieved official chunks or execute unverified citations. |
-| **10. Security & Observability** (`security/`, `config/`) | Centralized settings, `scrub_pii`, `PIISafeLoggingFilter`, `OutboundLLMRequest`, upload validation, auth/rate helpers, sanitized exceptions. | Must never log `.env` secrets, raw DB URLs, or unredacted PII on error. |
+**Unidirectional Dependency Rule:**
+- `Domain (domain/)` imports **nothing** from FastAPI, SQLAlchemy sessions, HTTP clients, Redis, or filesystem adapters.
+- `Application Services (services/)` depend only on `Domain`, `Repositories`, and `Ports (Protocol)`—never concrete `RedisVL`, `boto3`, `httpx`, `fitz`, or `docling` imports.
+- `API Routes (api/)` construct dependencies via FastAPI `Depends()` and factories (`providers/factory.py`, `storage/factory.py`) without SQL or business logic.
 
 ---
 
-## 4. Detailed Companion Blueprints
+## 4. Provider Interfaces & Adapter Responsibilities
 
-To keep specifications focused and implementation-ready, detailed specifications live in companion documents:
+Every external or swappable subsystem sits behind a Python `@runtime_checkable class ... (Protocol)` with explicit config validation, normalized sanitized exceptions, timeouts, retries, health checks, and contract tests:
 
-- **[API_DESIGN.md](./API_DESIGN.md):** Planned `/api/v1` REST endpoints, Pydantic schemas, auth rules, validation constraints, and sanitized error contracts.
-- **[INGESTION_DESIGN.md](./INGESTION_DESIGN.md):** 12-stage PDF ingestion pipeline, OCR/table/diagram handling, `IngestionJob`/`IngestionEvent` state machine, deduplication, and resource budgets.
-- **[RAG_PIPELINE_DESIGN.md](./RAG_PIPELINE_DESIGN.md):** 12-stage retrieval & synthesis flow, German/English cross-lingual retrieval, RRF + reranking, `[Cx]` verification, and abstention thresholds.
-- **[SECURITY_DESIGN.md](./SECURITY_DESIGN.md):** Auth boundaries, untrusted PDF safeguards, PII logging/egress boundaries, rate limiting, transaction ownership, and retry reliability.
-
----
-
-## 5. Key Architectural Trade-Offs
-
-| Decision Area | Chosen Approach | Alternative Considered | Rationale & Trade-Off |
+| Port / Protocol | Package Location | Concrete Adapters | Cross-Cutting Guarantees |
 | :--- | :--- | :--- | :--- |
-| **Backend Style** | **Modular Monolith (FastAPI)** | Microservices (API + Ingestion + Retrieval services) | Respects 16 GB RAM / Windows dev constraints and eliminates RPC/broker complexity while preserving strict module boundaries. |
-| **Vector + Search Store** | **PostgreSQL 15 + `pgvector` + native `tsvector`** | Dedicated Vector DB (Qdrant/Milvus) + Elasticsearch | Single ACID database guarantees atomic provenance across chunks, versions, and tables with strict relational filtering (`regulation_version_id`). |
-| **PDF Extraction** | **PyMuPDF page router + benchmark-gated Docling (with PyMuPDF fallback) + Tesseract OCR** | Docling-mandatory from day 1 or VLM-per-page | Docling is gated on a Phase 1 RAM/disk/latency/quality benchmark within the 16 GB RAM and 10 GB storage budget; **PyMuPDF (`fitz`) + Tesseract OCR** remains a complete viable fallback behind the extractor interface. |
-| **Background Jobs (MVP)** | **PostgreSQL `ingestion_jobs` + async worker loop** | Celery + Redis / RabbitMQ | Reuses existing PostgreSQL 15 instance without running Redis/broker services; supports deterministic retries via `attempt_number`. |
-| **Citation Mechanism** | **Ephemeral context IDs (`[C1..Cn]`) + DB resolution** | Free-form LLM citation strings | Prevents hallucinated page numbers or section names by resolving `[Cx]` deterministically to `chunks` → `chunk_elements` → `document_pages`. |
-| **Conversation History** | **Client-scoped request turns in MVP** | Server-side multi-turn session DB tables | Preserves anonymous no-login MVP privacy and avoids storing PII-heavy conversational history in PostgreSQL. |
+| **`EmbeddingProvider`** *(Implemented)* | `providers/embeddings/base.py` | `MockEmbeddingProvider` *(done)*, `LocalE5EmbeddingProvider` *(Phase 1E)*, `EUAPIEmbeddingProvider` *(optional)* | Enforces `384`-dim finite float checks, query vs. passage prefix encapsulation, `EMBEDDING_TIMEOUT_SECONDS`, `health_check()` |
+| **`LLMClient`** *(Implemented)* | `providers/llm/base.py` | `MockLLMClient` *(done)*, `LocalLLMClient`, `EUAPILLMClient` | Enforces `prepare_outbound_llm_request()` PII scrub on external calls, `LLM_TIMEOUT_SECONDS`, `asyncio.Semaphore` concurrency cap, jittered retries on 429/timeout |
+| **`SemanticCacheProvider`** *(New Port)* | `providers/cache/base.py` | `NoOpSemanticCache` *(default dev)*, `RedisSemanticCacheAdapter` *(Phase 2A via `redisvl`)* | Reuses precomputed query vector; strict metadata scope pre-filter; fail-open on Redis errors (`<= 100 ms` timeout); `invalidate_scope()` / TTL; `health_check()` |
+| **`DocumentParserProvider`** *(New Port)* | `ingestion/parsers/base.py` | `PyMuPDFTesseractParser` *(baseline fallback)*, `DoclingParserAdapter` *(benchmark-gated)* | Page-level triage (`native_text`/`ocr`/`mixed`), structured JSONB tables, zero active JS execution, per-page OCR scratch purge |
+| **`RetrieverProvider`** *(New Port)* | `retrieval/base.py` | `PostgresHybridRetriever` *(Phase 1E)* | Program-aware applicability + visibility + degraded-doc SQL filtering (`pgvector` + DE/EN `tsvector` + RRF); no raw commit ownership |
+| **`RerankerProvider`** *(New Port)* | `retrieval/rerank/base.py` | `HeuristicLegalReranker` *(default CPU)*, `CPUCrossEncoderReranker` *(optional)* | Deterministic score boosts for exact `§`/module hits; strict CPU latency cap |
+| **`IdentityProvider`** *(New Port)* | `security/auth/base.py` | `OIDCJWKSIdentityProvider` *(Phase 1D)*, `DevTokenIdentityProvider` *(non-prod only)* | Verifies JWT signature, `iss`, `aud`, `exp`/`nbf`; returns `AuthenticatedPrincipal`; fails closed (`401`/`503`) |
+| **`AuthorizationPolicy`** *(New Domain/Port)* | `domain/authorization.py` | `RBACProgramPolicy` *(Phase 1D)* | Pure-Python evaluation of global role + multi-program `UserProgramMembership` + regulation `visibility` |
+| **`DocumentStorage`** *(Implemented)* | `storage/base.py` | `LocalDocumentStorage` *(implemented)*, `S3DocumentStorage` *(Stage 2)* | Server-generated UUID `storage_key` validation, SHA-256 verification, immutable PDF & attempt-scoped `generations/{job_id}/` previews |
+
+### Contract Test & Health Check Discipline
+- **Shared Contract Test Suites (`tests/contracts/`):** Every protocol ships with a parameterized test suite that runs against all implementations (`Mock*`, `NoOp*`, `Local*`, container/emulator adapters) verifying identical exception types (`ProviderTimeoutError`, `StoragePathError`, etc.), sanitization (no leaked secrets/paths), boundary validation, and idempotency.
+- **Health Checks:** Readiness probes (`GET /health/ready`) check mandatory dependencies (PostgreSQL + `Vector(384)` schema) strictly (`503` on failure) and report optional dependencies (`RedisSemanticCache` status, `DocumentStorage` accessibility) as non-fatal degraded telemetry so a Redis outage never takes down `/health/ready` for RAG traffic.
 
 ---
 
-## 6. Technical Risks & Mitigations
+## 5. Updated Database Entity Relationships (Schema `studyreg`)
 
-| Risk ID | Risk Description | Severity | Mitigation Strategy |
+Phase 1D extends the implemented 14+ tables (`f942459f5664` head) with multi-program governance, user memberships, and audit logging without breaking existing provenance FKs (`ON DELETE RESTRICT` throughout):
+
+```mermaid
+erDiagram
+    STUDY_PROGRAMS ||--o{ PROGRAM_REGULATION_APPLICABILITY : governs
+    REGULATIONS ||--o{ PROGRAM_REGULATION_APPLICABILITY : applies_to
+    REGULATIONS ||--o{ REGULATION_VERSIONS : versions
+    REGULATION_VERSIONS ||--o{ SOURCE_DOCUMENTS : contains
+    SOURCE_DOCUMENTS ||--o{ DOCUMENT_PAGES : pages
+    SOURCE_DOCUMENTS ||--o{ SECTIONS : sections
+    SOURCE_DOCUMENTS ||--o{ CHUNKS : chunks
+    SOURCE_DOCUMENTS ||--o{ INGESTION_JOBS : jobs
+    CHUNKS ||--|| CHUNK_EMBEDDINGS : embeds
+    CHUNKS ||--o{ CHUNK_ELEMENTS : links
+
+    USERS ||--o{ USER_PROGRAM_MEMBERSHIPS : holds
+    STUDY_PROGRAMS ||--o{ USER_PROGRAM_MEMBERSHIPS : scopes
+    USERS ||--o{ SECURITY_AUDIT_LOGS : triggers
+    STUDY_PROGRAMS ||--o{ QUERY_LOGS : scopes
+    REGULATION_VERSIONS ||--o{ QUERY_LOGS : tracks
+    QUERY_LOGS ||--o{ FEEDBACK : receives
+```
+
+### Key New / Extended Tables (Planned Phase 1D-A Migration)
+1. **`studyreg.study_programs`**: `id`, `institution`, `program_code` (unique per institution, e.g., `MPMD`, `MBS`), `title`, `degree_type`, `faculty`, `default_language`, `corpus_fingerprint` (updated in-transaction on corpus/link/version changes), `is_active`, timestamps.
+2. **`studyreg.program_regulation_applicability`**: `(study_program_id, regulation_id)` PK/unique, `regulation_applicability_scope` (composite FK referencing `regulations(id, applicability_scope)` with `CHECK (regulation_applicability_scope IN ('program_specific', 'shared'))` plus partial unique index `uq_pra_single_program_specific` enforcing max `1` link for `'program_specific'`), `is_primary`, `effective_from`, `effective_to`, `notes`, `created_at` (`ON DELETE RESTRICT`). Replaces any 1:1 program assumption while enforcing:
+   - `program_specific`: exact explicit link (`== 1` program),
+   - `shared`: explicit multi-program links (`>= 2` programs, validated in service/domain/trigger before publishing),
+   - `institution_wide`: `0` rows in `program_regulation_applicability` (DB-blocked via `CHECK` + composite FK), applying across active programs of that `institution`.
+3. **`studyreg.regulations` additions**:
+   - `applicability_scope`: `'program_specific' | 'shared' | 'institution_wide'` (plus `UniqueConstraint("id", "applicability_scope")` supporting the composite FK above)
+   - `visibility`: `'public' | 'program_members' | 'staff_only' | 'admin_only'` (under login-required pilot default `AUTH_ALLOW_ANONYMOUS_PUBLIC=False`, `'public'` alone never grants unauthenticated anonymous access)
+   - `institution_corpus_version` / fingerprint tracking.
+4. **`studyreg.users` & `studyreg.user_program_memberships`**:
+   - `users`: `id`, `issuer`, `external_subject`, `unique(issuer, external_subject)`, `global_role` (`student | faculty | program_coordinator | platform_admin`), `is_active`, minimal GDPR metadata.
+   - `user_program_memberships`: `(user_id, study_program_id)` unique, `program_role` (`student | faculty | program_coordinator`), `granted_by_user_id`, `expires_at`, timestamps.
+5. **`studyreg.security_audit_logs`**: append-only (`actor_user_id`, `actor_type`, `action`, `target_type`, `target_id`, `study_program_id`, `outcome`, `sanitized_details` JSONB, `created_at`).
+6. **`studyreg.query_logs` addition**: nullable `study_program_id` FK (`ON DELETE RESTRICT`) + `cache_hit` (`boolean`, default `false`) + `cache_scope_hash`.
+
+---
+
+## 6. Three-Stage Phased Scalability Plan
+
+| Dimension | Stage 1: Single-Host Pilot (Current Target) | Stage 2: Multi-Instance Departmental | Stage 3: Institution-Wide HA |
 | :--- | :--- | :--- | :--- |
-| **RISK-01** | **OCR Corruption of `§` and Umlauts (`ä/ö/ü/ß`)** | High | Rasterize at ≥ 300 DPI, grayscale/deskew preprocessing, force Tesseract `deu+eng`, record confidence in `document_pages.extraction_metadata`, surface warnings < 70%, rely on dense + lexical fusion. |
-| **RISK-02** | **Broken Table Semantics in *Studienverlaufspläne*** | High | Extract structured cells/spans (via benchmark-validated Docling or PyMuPDF `find_tables()` fallback) into `document_tables.structured_data` + `markdown_text`; split oversized tables along row boundaries only while repeating header rows. |
-| **RISK-03** | **Omission of Legal Cross-References & Exceptions** | Critical | Expand neighbor/sibling chunks within the same `section_id` in Phase 1; add bounded LangGraph cross-reference hopping in Phase 2. |
-| **RISK-04** | **Regulation Version Contamination (*PO 2019* vs. *PO 2022*)** | Critical | Mandatory `regulation_version_id` / `is_current` SQL filter inside every pgvector & `tsvector` query; partial unique index enforces single `is_current` per regulation. |
-| **RISK-05** | **Hallucinated Rules or Citations** | Critical | Low-temperature grounded prompting, pre/post abstention gates, ephemeral `[Cx]` verification against retrieved `chunk_id`s, Golden Dataset CI gate. |
-| **RISK-06** | **Resource Exhaustion on 16 GB RAM / 2 GB VRAM** | High | CPU-first inference (`MAX_WORKERS=2`, `CPU_THREAD_LIMIT=4`), Docling feasibility gate with PyMuPDF fallback, per-page OCR scratch deletion inside `TEMP_STORAGE_DIR/jobs/`, and 10 GB total storage cap. |
-| **RISK-07** | **PII or Credential Leakage in Logs / External APIs** | High | `PIISafeLoggingFilter` on log handlers, `_scrub_provider_message` on exceptions, `prepare_outbound_llm_request` before `eu_api` egress, least-privilege `studyreg_app` DB role. |
+| **API Tier** | 1 modular monolith FastAPI process (`Uvicorn`) | N stateless FastAPI replicas behind reverse proxy (`Nginx`/`Traefik`) | Auto-scaled stateless FastAPI fleet |
+| **Worker Tier** | 1 worker loop (`MAX_WORKERS=2`, `CPU_THREAD_LIMIT=4`) | Dedicated OCR/Docling worker replicas isolated with CPU/RAM cgroups | Autoscaled worker pool by `ingestion_jobs` queue depth |
+| **Database & Pooling** | PostgreSQL 15 + `pgvector` (`DB_POOL_SIZE+OVERFLOW <= 10`) | PgBouncer (transaction pooling; `psycopg` `prepare_threshold=None`) | Primary PostgreSQL (writes/jobs) + streaming Read Replica(s) for retrieval + partitioned `query_logs` / `security_audit_logs` |
+| **Vector & FTS Indexing** | Exact/benchmark-validated HNSW + DE/EN GIN `tsvector` | HNSW `ef_search` tuning + `pg_stat_statements` slow-query monitoring | Partitioned/per-visibility partial indexes + iterative HNSW recall benchmarking |
+| **Semantic Cache & Rate Limits** | `NoOpSemanticCache` + in-process sliding-window rate limiter | **Redis Stack (`RedisSemanticCacheAdapter`)** + distributed Redis sliding-window rate limits + `maxmemory` / `volatile-ttl` | High-availability Redis Stack sentinel/cluster with strict TTL & memory alerts |
+| **Document & Preview Storage** | `LocalDocumentStorage` + `TEMP_STORAGE_DIR` local scratch + OS `.lock` | **`S3DocumentStorage`** (MinIO / EU S3) for PDFs & `generations/{job_id}/` PNGs + ephemeral local worker scratch + DB lease fencing (`If-None-Match: *`) | Versioned S3 bucket replication across institutional availability zones |
+| **Provider Concurrency** | Synchronous/async bounded client calls (`timeout <= 300s`) | Per-worker `asyncio.Semaphore` + token-bucket caps + jittered exponential backoff on 429/timeouts | Multi-endpoint failover across EU LLM/embedding providers |
+| **Observability** | Structured JSON logs (`PIISafeLoggingFilter`) + `query_logs` | OpenTelemetry metrics & traces (`request_id`, cache hit/miss/latency, DB pool wait, provider latency) + Prometheus/Grafana | Centralized log aggregation, SLO burn-rate alerting (`p95 > 4.5s`, cache errors) |
+| **Backups & Load Testing** | Manual local `pg_dump` + backup of `DOCUMENT_STORAGE_DIR` | Scheduled encrypted `pg_dump`/WAL archiving + S3 bucket snapshots; CI `k6`/`Locust` load gate (50 concurrent users) | Automated continuous PITR restore drills + chaos tests (Redis down, DB replica lag, slow LLM) |
+
+---
+
+## 7. Key Architectural Risks & Mitigations
+
+| Risk ID | Risk Description | Severity | Mitigation |
+| :--- | :--- | :--- | :--- |
+| **RISK-01** | **Cross-Program Document or Cache Leakage** | Critical | Enforce program applicability (`program_specific` + linked `shared` + `institution_wide`) & caller visibility inside PostgreSQL `WHERE` clauses AND embed `program_id` + `permission_scope_hash` + `corpus_fingerprint` into every RedisVL metadata filter. |
+| **RISK-02** | **Semantic Cache False Hits on Legal Modifiers** | Critical | Tune strict cosine distance ceiling (`<= 0.08`), bypass cache for personalized/PII/multi-turn prompts, invalidate atomically via `corpus_fingerprint`, and benchmark on paraphrase pairs. |
+| **RISK-03** | **Memory Exhaustion From Duplicate Models** | High | Never load a separate RedisVL `HFTextVectorizer`; embed once per query via shared `EmbeddingProvider` and reuse the `384`-dim vector across cache lookup and `pgvector`. |
+| **RISK-04** | **Stale Admin Token Abuse / Broken Coordinator Isolation** | High | Separate OIDC `IdentityProvider` from DB `UserProgramMembership`, constrain `ADMIN_API_TOKEN` strictly to bootstrap recovery, scope coordinator writes strictly to assigned programs + disallow `institution_wide` edits, and audit every action. |
+| **RISK-05** | **Multi-Host Filesystem Lock Split-Brain** | High | Restrict `SentinelFileLock` strictly to `LocalDocumentStorage`; use DB atomic lease fencing + attempt-scoped S3 generation prefixes (`generations/{job_id}/`) + `If-None-Match: *` under `S3DocumentStorage`. |

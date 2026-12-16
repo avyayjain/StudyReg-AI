@@ -10,6 +10,8 @@ from enum import StrEnum
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 DEFAULT_STREAM_CHUNK_BYTES = 64 * 1024
 PDF_MAGIC_HEADER = b"%PDF-"
+PNG_MAGIC_HEADER = b"\x89PNG\r\n\x1a\n"
+MAX_GENERATION_PAGE_NUMBER = 99999
 
 
 class PromotionStatus(StrEnum):
@@ -63,4 +65,40 @@ class PermanentVerificationResult:
     expected_sha256: str
     actual_sha256: str | None
     checksum_matches: bool
+    size_bytes: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class StagedPreviewResult:
+    """Result of staging a rendered 150 DPI page preview inside job scratch."""
+
+    job_id: uuid.UUID
+    page_number: int
+    staged_relative_key: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationPageResult:
+    """Result of promoting a page preview into an immutable job generation."""
+
+    source_document_id: uuid.UUID
+    job_id: uuid.UUID
+    page_number: int
+    storage_key: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewPageInspection:
+    """Result of verifying existence, PNG magic header, and optional SHA-256 of a preview."""
+
+    storage_key: str
+    exists: bool
+    is_valid_png: bool
+    expected_sha256: str | None
+    actual_sha256: str | None
+    checksum_matches: bool | None
     size_bytes: int | None

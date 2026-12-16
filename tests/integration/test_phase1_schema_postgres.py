@@ -51,12 +51,12 @@ def _unit_vector(hot_index: int) -> list[float]:
 
 
 def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
-    """Live DB hits head 864b337b90e9 with 15 tables, GIN, deferred HNSW, and least privilege."""
+    """Live DB hits head f942459f5664 with 15 tables, GIN, deferred HNSW, and least privilege."""
     engine = create_db_engine()
     try:
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM studyreg.alembic_version")).scalar()
-            assert rev == "864b337b90e9"
+            assert rev == "f942459f5664"
 
             tables = {
                 row[0]

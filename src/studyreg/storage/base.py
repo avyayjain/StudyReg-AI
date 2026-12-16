@@ -5,9 +5,20 @@ from __future__ import annotations
 import uuid
 from typing import Protocol, runtime_checkable
 
+from studyreg.storage.locking import DryRunLockStatus, SentinelFileLock
+from studyreg.storage.scanning import (
+    BoundedGenerationScanResult,
+    BoundedScratchScanResult,
+    BoundedUploadScanResult,
+    ResumableDirCursor,
+    ResumableGenerationCursor,
+)
 from studyreg.storage.schemas import (
+    GenerationPageResult,
     PermanentVerificationResult,
+    PreviewPageInspection,
     PromotionResult,
+    StagedPreviewResult,
     StagedUploadMetadata,
     StagingWriteResult,
 )
@@ -98,3 +109,139 @@ class DocumentStorage(Protocol):
 
     def permanent_file_exists(self, storage_key: str) -> bool:
         """Check whether a regular permanent file exists for `storage_key`."""
+
+    def acquire_job_lock(self, job_id: uuid.UUID) -> SentinelFileLock:
+        """Acquire exclusive non-blocking `TEMP_STORAGE_DIR/jobs/{job_id}.lock`."""
+
+    def try_acquire_job_lock(self, job_id: uuid.UUID) -> SentinelFileLock | None:
+        """Attempt non-blocking `jobs/{job_id}.lock` acquisition, returning None if contended."""
+
+    def create_job_scratch(
+        self,
+        job_id: uuid.UUID,
+        *,
+        job_lock: SentinelFileLock,
+    ) -> str:
+        """Initialize isolated scratch subdirectories under `TEMP_STORAGE_DIR/jobs/{job_id}/`."""
+
+    def stage_page_preview(
+        self,
+        job_id: uuid.UUID,
+        page_number: int,
+        data: bytes,
+        *,
+        job_lock: SentinelFileLock,
+        require_png_header: bool = False,
+    ) -> StagedPreviewResult:
+        """Stage a 150 DPI page preview PNG inside job scratch."""
+
+    def cleanup_job_scratch(
+        self,
+        job_id: uuid.UUID,
+        *,
+        job_lock: SentinelFileLock | None = None,
+    ) -> bool:
+        """Safely remove `TEMP_STORAGE_DIR/jobs/{job_id}/` when lock ownership permits."""
+
+    def promote_staged_page_preview(
+        self,
+        *,
+        source_document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        page_number: int,
+        expected_sha256: str | None = None,
+        job_lock: SentinelFileLock,
+    ) -> GenerationPageResult:
+        """Promote a staged preview PNG into immutable `generations/{job_id}/` without overwrite."""
+
+    def verify_preview_generation_page(
+        self,
+        source_document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        page_number: int,
+        *,
+        expected_sha256: str,
+    ) -> PermanentVerificationResult:
+        """Verify an immutable preview generation PNG against `expected_sha256`."""
+
+    def read_preview_generation_page(
+        self,
+        source_document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        page_number: int,
+    ) -> bytes:
+        """Read bytes of a committed preview generation PNG safely."""
+
+    def cleanup_unreferenced_preview_generation(
+        self,
+        source_document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        *,
+        job_lock: SentinelFileLock | None = None,
+    ) -> bool:
+        """Safely remove an unreferenced generation only if its per-job lock is uncontended."""
+
+    def inspect_preview_generation_page(
+        self,
+        source_document_id: uuid.UUID,
+        job_id: uuid.UUID,
+        page_number: int,
+        *,
+        expected_sha256: str | None = None,
+    ) -> PreviewPageInspection:
+        """Inspect existence, PNG magic header, and optional SHA-256 of a generation page."""
+
+    def list_job_scratch_entries(self) -> list[tuple[uuid.UUID, float]]:
+        """List existing `jobs/{job_id}/` scratch directories as `(job_id, mtime)`."""
+
+    def list_preview_generations(self) -> list[tuple[uuid.UUID, uuid.UUID, float]]:
+        """List preview generations as `(source_document_id, job_id, mtime)`."""
+
+    def list_staged_upload_entries(self) -> list[tuple[uuid.UUID, float]]:
+        """List existing staged `.tmp` upload payloads as `(upload_id, mtime)`."""
+
+    def try_acquire_upload_lock(self, upload_id: uuid.UUID) -> SentinelFileLock | None:
+        """Attempt non-blocking acquisition of `uploads/{upload_id}.lock`."""
+
+    def try_cleanup_staged_payload(
+        self,
+        upload_id: uuid.UUID,
+        *,
+        upload_lock: SentinelFileLock | None = None,
+    ) -> bool | None:
+        """Attempt non-blocking staged `.tmp` cleanup; return None if lock is held."""
+
+    def probe_job_lock_read_only(self, job_id: uuid.UUID) -> DryRunLockStatus:
+        """Non-mutating probe of an existing per-job sentinel lock."""
+
+    def probe_upload_lock_read_only(self, upload_id: uuid.UUID) -> DryRunLockStatus:
+        """Non-mutating probe of an existing per-upload sentinel lock."""
+
+    def scan_job_scratch_batch(
+        self,
+        *,
+        cursor: ResumableDirCursor,
+        limit: int,
+        entry_budget: int | None = None,
+        directory_open_budget: int | None = None,
+    ) -> BoundedScratchScanResult:
+        """Incrementally examine up to `limit` scratch dirs within entry and open budgets."""
+
+    def scan_generation_batch(
+        self,
+        *,
+        cursor: ResumableGenerationCursor,
+        limit: int,
+        entry_budget: int | None = None,
+        directory_open_budget: int | None = None,
+    ) -> BoundedGenerationScanResult:
+        """Incrementally examine up to `limit` generations within entry and open budgets."""
+
+    def scan_staged_upload_batch(
+        self,
+        *,
+        cursor: ResumableDirCursor,
+        limit: int,
+        entry_budget: int | None = None,
+    ) -> BoundedUploadScanResult:
+        """Incrementally examine up to `limit` `.tmp` files and at most `entry_budget` entries."""

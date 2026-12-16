@@ -13,11 +13,23 @@ from studyreg.storage.exceptions import (
     UploadLockError,
     UploadSizeLimitError,
 )
-from studyreg.storage.locking import SentinelFileLock, acquire_upload_sentinel_lock
+from studyreg.storage.locking import (
+    DryRunLockStatus,
+    SentinelFileLock,
+    acquire_upload_sentinel_lock,
+    probe_upload_sentinel_lock_read_only,
+    try_acquire_upload_sentinel_lock,
+)
 from studyreg.storage.paths import (
     assert_regular_file_not_symlink,
     ensure_safe_root_directory,
+    parse_canonical_uuid,
     safe_resolve_under_root,
+)
+from studyreg.storage.scanning import (
+    BoundedUploadScanResult,
+    ResumableDirCursor,
+    scan_uuid_tmp_batch,
 )
 from studyreg.storage.schemas import (
     DEFAULT_MAX_UPLOAD_BYTES,
@@ -338,3 +350,91 @@ class UploadStagingManager:
             return _unlink_if_regular_file(payload_path)
         finally:
             lock.release()
+
+    def try_acquire_lock(self, upload_id: uuid.UUID) -> SentinelFileLock | None:
+        """Attempt non-blocking upload sentinel acquisition; return None if contended."""
+        if not isinstance(upload_id, uuid.UUID):
+            raise ValueError("upload_id must be a uuid.UUID.")
+        ensure_safe_root_directory(self._temp_dir, label="TEMP_STORAGE_DIR")
+        return try_acquire_upload_sentinel_lock(self._temp_dir, self._lock_relative_key(upload_id))
+
+    def probe_lock_read_only(self, upload_id: uuid.UUID) -> DryRunLockStatus:
+        """Inspect upload lock status without creating sentinel files or directories."""
+        if not isinstance(upload_id, uuid.UUID):
+            raise ValueError("upload_id must be a uuid.UUID.")
+        return probe_upload_sentinel_lock_read_only(
+            self._temp_dir,
+            self._lock_relative_key(upload_id),
+        )
+
+    def try_cleanup_uncontended_payload(
+        self,
+        upload_id: uuid.UUID,
+        *,
+        upload_lock: SentinelFileLock | None = None,
+    ) -> bool | None:
+        """Attempt non-blocking upload cleanup; return None if `.lock` is currently held."""
+        if not isinstance(upload_id, uuid.UUID):
+            raise ValueError("upload_id must be a uuid.UUID.")
+
+        ensure_safe_root_directory(self._temp_dir, label="TEMP_STORAGE_DIR")
+        payload_path = safe_resolve_under_root(
+            self._temp_dir,
+            self._payload_relative_key(upload_id),
+            root_label="TEMP_STORAGE_DIR",
+        )
+        if upload_lock is not None:
+            expected_lock = safe_resolve_under_root(
+                self._temp_dir,
+                self._lock_relative_key(upload_id),
+                root_label="TEMP_STORAGE_DIR",
+            )
+            if not upload_lock.is_locked or upload_lock.sentinel_path != expected_lock:
+                raise UploadLockError("Provided upload lock does not match target upload_id.")
+            return _unlink_if_regular_file(payload_path)
+
+        lock = try_acquire_upload_sentinel_lock(self._temp_dir, self._lock_relative_key(upload_id))
+        if lock is None:
+            return None
+        try:
+            return _unlink_if_regular_file(payload_path)
+        finally:
+            lock.release()
+
+    def list_staged_payload_entries(self) -> list[tuple[uuid.UUID, float]]:
+        """List existing regular `.tmp` upload payloads as `(upload_id, mtime_epoch)`."""
+        uploads_dir = self._temp_dir / "uploads"
+        if not os.path.lexists(uploads_dir) or uploads_dir.is_symlink() or not uploads_dir.is_dir():
+            return []
+
+        entries: list[tuple[uuid.UUID, float]] = []
+        try:
+            with os.scandir(uploads_dir) as it:
+                for entry in it:
+                    if not entry.name.endswith(".tmp") or entry.is_symlink():
+                        continue
+                    stem = entry.name[:-4]
+                    upload_id = parse_canonical_uuid(stem)
+                    if upload_id is None or not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat_result = entry.stat(follow_symlinks=False)
+                    entries.append((upload_id, stat_result.st_mtime))
+        except OSError as exc:
+            raise StorageIOError("Unable to scan staged upload directory.") from exc
+        entries.sort(key=lambda item: (item[1], str(item[0])))
+        return entries
+
+    def scan_staged_payload_batch(
+        self,
+        *,
+        cursor: ResumableDirCursor,
+        limit: int,
+        entry_budget: int | None = None,
+    ) -> BoundedUploadScanResult:
+        """Incrementally examine up to `limit` `.tmp` files and at most `entry_budget` entries."""
+        return scan_uuid_tmp_batch(
+            self._temp_dir / "uploads",
+            cursor=cursor,
+            limit=limit,
+            entry_budget=entry_budget,
+        )

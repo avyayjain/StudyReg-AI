@@ -46,11 +46,15 @@ def test_metadata_registers_all_four_tables_in_studyreg_schema() -> None:
 
 def test_foreign_keys_restrict_cascading_deletion() -> None:
     """Foreign keys prevent silent cascade deletion of historical regulation records."""
-    for table_name in ("regulation_versions", "source_documents", "document_pages"):
+    expected_fk_counts = {
+        "regulation_versions": 1,
+        "source_documents": 3,  # regulation_version_id FK + composite active_ingestion_job_id FK
+        "document_pages": 1,
+    }
+    for table_name, expected_count in expected_fk_counts.items():
         table = Base.metadata.tables[f"{DEFAULT_APPLICATION_SCHEMA}.{table_name}"]
-        assert len(table.foreign_keys) == 1
-        fk = next(iter(table.foreign_keys))
-        assert fk.ondelete == "RESTRICT"
+        assert len(table.foreign_keys) == expected_count
+        assert all(fk.ondelete == "RESTRICT" for fk in table.foreign_keys)
 
 
 def test_regulation_version_partial_unique_index_and_constraints() -> None:

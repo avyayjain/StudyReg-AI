@@ -30,8 +30,12 @@ from studyreg.storage.schemas import (
 )
 
 
-def _inspect_regular_file(path: Path) -> tuple[str, int, bool]:
-    """Stream-hash a regular non-symlink file and inspect whether it starts with `%PDF-`."""
+def inspect_regular_file(
+    path: Path,
+    *,
+    expected_header: bytes = PDF_MAGIC_HEADER,
+) -> tuple[str, int, bool]:
+    """Stream-hash a regular non-symlink file and check whether it starts with `expected_header`."""
     assert_regular_file_not_symlink(path)
     hasher = hashlib.sha256()
     total_bytes = 0
@@ -39,20 +43,25 @@ def _inspect_regular_file(path: Path) -> tuple[str, int, bool]:
     try:
         with path.open("rb") as handle:
             while chunk := handle.read(DEFAULT_STREAM_CHUNK_BYTES):
-                if len(header) < len(PDF_MAGIC_HEADER):
-                    needed = len(PDF_MAGIC_HEADER) - len(header)
+                if len(header) < len(expected_header):
+                    needed = len(expected_header) - len(header)
                     header.extend(chunk[:needed])
                 hasher.update(chunk)
                 total_bytes += len(chunk)
     except OSError as exc:
         raise StorageIOError("Failed reading file during SHA-256 verification.") from exc
-    has_pdf_header = bytes(header[: len(PDF_MAGIC_HEADER)]) == PDF_MAGIC_HEADER
-    return hasher.hexdigest(), total_bytes, has_pdf_header
+    has_expected_header = bytes(header[: len(expected_header)]) == expected_header
+    return hasher.hexdigest(), total_bytes, has_expected_header
+
+
+def _inspect_regular_file(path: Path) -> tuple[str, int, bool]:
+    """Stream-hash a regular non-symlink file and inspect whether it starts with `%PDF-`."""
+    return inspect_regular_file(path, expected_header=PDF_MAGIC_HEADER)
 
 
 def compute_regular_file_sha256(path: Path) -> tuple[str, int]:
     """Stream-hash a regular non-symlink file and return `(hex_sha256, size_bytes)`."""
-    sha256, total_bytes, _ = _inspect_regular_file(path)
+    sha256, total_bytes, _ = inspect_regular_file(path, expected_header=b"")
     return sha256, total_bytes
 
 

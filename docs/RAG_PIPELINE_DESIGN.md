@@ -1,86 +1,125 @@
-# StudyReg AI — Retrieval & RAG Pipeline Design
+# StudyReg AI — Program-Aware Retrieval, Semantic Cache & RAG Pipeline Design
 
-- **Document Status:** Draft v1.0 (Phase 1 Backend Blueprint)
-- **Implementation Status:** Provider contracts (`EmbeddingProvider`, `LLMClient`), `OutboundLLMRequest`, and `Chunk`/`ChunkEmbedding` ORM schemas exist in Phase 0. Executable retrieval, fusion, prompting, verification, and abstention modules under `src/studyreg/retrieval/` are **planned for Phase 1**.
+- **Document Status:** Revised v2.0 (Phase 1C Multi-Program & Semantic Cache Revision)
+- **Implementation Status:** `EmbeddingProvider`, `LLMClient`, `OutboundLLMRequest`, and `Chunk`/`ChunkEmbedding` schemas exist. Executable modules under `src/studyreg/retrieval/` and `src/studyreg/providers/cache/` are planned in **Phase 1E** (`NoOpSemanticCache`) and **Phase 2A** (`RedisSemanticCacheAdapter`).
 
 ---
 
-## 1. End-to-End Online RAG Flow
+## 1. End-to-End Program-Aware RAG & Semantic Cache Flow
 
-```text
-1. Student Question (from POST /api/v1/query)
-   │
-2. Language Detection (classify DE vs. EN query; respect explicit language_preference)
-   │
-3. Query Embedding (EmbeddingProvider.embed_query() -> 384-dim finite vector)
-   │
-4. Metadata & Version Filtering (mandatory SQL scope: regulation_version_id + completed docs)
-   │
-   ├──────────────────────────────────────────┐
-   ▼                                          ▼
-5a. PostgreSQL Full-Text Retrieval      5b. pgvector Semantic Retrieval
-    (language-aware tsvector + GIN)         (cosine distance over Vector(384))
-   │                                          │
-   └──────────────────┬───────────────────────┘
-                      ▼
-6. Result Fusion (Reciprocal Rank Fusion — RRF + sibling section expansion)
-   │
-7. Optional Reranking (lightweight CPU cross-encoder / lexical-semantic rescoring)
-   │
-8. Context Assembly (unmodified official verbatim excerpts + [C1..Cn] XML delimiters)
-   │
-9. Pre-Generation Confidence Gate (early abstention if top score < threshold)
-   │
-10. LLM Generation (LLMClient.generate() with prepare_outbound_llm_request() if external)
-   │
-11. Citation Verification ([C1..Cn] validated strictly against retrieved chunk_ids)
-   │
-12. Post-Generation Abstention Decision & Structured API Response
+```mermaid
+flowchart TD
+    Q["1. Request: POST /api/v1/query (question, study_program_id, optional version, language)"] --> AuthN["2. AuthN: IdentityProvider verifies OIDC/JWT Principal"]
+    AuthN --> AuthZ["3. AuthZ: AuthorizationPolicy checks UserProgramMembership & allowed visibilities"]
+    AuthZ -- "Denied" --> E403["Return 403 Forbidden + Audit Log"]
+    AuthZ -- "Allowed" --> Scope["4. Compute effective_corpus_scope & corpus_fingerprint + permission_scope_hash"]
+    Scope --> Sensitivity["5. Detect Language (DE/EN), Scrub Telemetry Copy, Evaluate Cache Eligibility (is_cacheable)"]
+    Sensitivity --> Embed["6. Single Query Embedding: EmbeddingProvider.embed_query() -> 384-dim vector"]
+    Embed --> CacheCheck{"7. SemanticCacheProvider.lookup(vector, scope_filters) if is_cacheable"}
+    CacheCheck -- "Redis Hit & Re-Validated" --> MetricsHit["Emit cache_hit metric + Log anonymized QueryLog"] --> Resp["Return Verified QueryResponse (<= 250 ms)"]
+    CacheCheck -- "Miss / Bypass / Redis Error (Fail-Open)" --> Hybrid["8. RetrieverProvider: Program-Scoped PostgreSQL Hybrid Search"]
+    Hybrid --> FTS["8a. Language-Aware tsvector + GIN"]
+    Hybrid --> VEC["8b. pgvector Cosine Vector(384)"]
+    FTS --> RRF["9. RRF Fusion + Sibling Section Expansion + Optional RerankerProvider"]
+    VEC --> RRF
+    RRF --> PreGate{"10. Pre-Generation Evidence Gate"}
+    PreGate -- "Insufficient Evidence" --> Abstain["Safe Abstention Payload"] --> CacheMaybe
+    PreGate -- "Grounded Context" --> Outbound["11. LLMClient.generate() (OutboundLLMRequest PII scrub if external)"]
+    Outbound --> Verify["12. Deterministic [Cx] Citation & Visibility Verification"]
+    Verify --> CacheMaybe{"13. is_cacheable & Verification Passed?"}
+    CacheMaybe -- "Yes" --> CacheStore["SemanticCacheProvider.store(vector, scope_metadata, validated_payload)"]
+    CacheMaybe -- "No" --> Log["14. Persist PII-Scrubbed QueryLog -> Return Response"]
+    CacheStore --> Log
 ```
 
 ---
 
-## 2. Stage-by-Stage Responsibilities
+## 2. Program-Aware SQL Retrieval Scope (Requirement 4)
 
-### Stage 1–2: Input Handling & Language Detection
-- Receive `question` (raw user query preserved internally in memory for accurate embedding/retrieval; **never** persisted un-scrubbed in logs or telemetry).
-- Detect query language (`de` vs. `en`) using lightweight deterministic heuristics (stopword/script distribution or fast Python detector, zero heavy model download) unless `language_preference` explicitly selects `de` or `en`.
+Hardcoded program assumptions (e.g., MPMD-only defaults) are strictly forbidden. For any requested `study_program_id` and verified caller:
 
-### Stage 3: Query Embedding
-- Call `EmbeddingProvider.embed_query(question)` (`intfloat/multilingual-e5-small`, `384` dimensions).
-- Future concrete E5 adapters apply the `"query: "` prefix inside `_embed_query_raw()` cleanly behind `BaseEmbeddingProvider`.
-- **Cross-Lingual Support:** Because `multilingual-e5-small` shares an embedding space for German and English, an English query (*"When do I register my Bachelor's thesis?"*) embeds near German regulation chunks (*"Zulassung zur Bachelorarbeit"*), enabling `EN → DE` and `DE → EN` retrieval across `chunks.language` without translating the underlying regulation text.
+1. **Resolve Program Record:** Load active `StudyProgram` row (`study_programs.id = :program_id AND is_active = TRUE`).
+2. **Determine Applicable Regulations, Cardinality Rules & Versions:** Join `chunks c` → `source_documents sd` → `regulation_versions rv` → `regulations r` and enforce **all four predicates** (relying on the domain/DB applicability semantics: `program_specific` has `== 1` explicit link; `shared` has `>= 2` explicit links; `institution_wide` has `0` join links and applies across the institution):
+   - **Document Eligibility (Preserving Degraded Corpus Policy):**
+     ```sql
+     (sd.processing_status IN ('completed', 'partial'))
+     OR (sd.processing_status = 'degraded' AND sd.active_ingestion_job_id IS NOT NULL)
+     ```
+   - **Version Scoping:** Filter `rv.id = :explicit_version_id` if a historical/cohort version is explicitly requested (within permitted access), else `rv.is_current = TRUE`.
+   - **Program Applicability (Three-Way Scope Without 1:1 Lock):**
+     ```sql
+     (
+         (r.applicability_scope IN ('program_specific', 'shared')
+          AND EXISTS (
+              SELECT 1
+              FROM studyreg.program_regulation_applicability pra
+              WHERE pra.regulation_id = r.id
+                AND pra.study_program_id = :program_id
+                AND (pra.effective_from IS NULL OR pra.effective_from <= CURRENT_DATE)
+                AND (pra.effective_to IS NULL OR pra.effective_to >= CURRENT_DATE)
+          ))
+         OR
+         (r.applicability_scope = 'institution_wide'
+          AND r.institution = :program_institution)
+     )
+     ```
+   - **Visibility Authorization:** `r.visibility IN (:caller_permitted_visibilities)` (computed deterministically by `AuthorizationPolicy` from user role + membership in `:program_id`).
+3. **Strict Exclusion Guarantee:** Any `program_specific` regulation for another program (e.g., `MBS` when querying `MPMD`) or unlinked `shared` handbook never enters `tsvector`, `pgvector`, RRF fusion, reranking, or LLM context.
 
-### Stage 4–5: Metadata Filtering + Dual-Path Retrieval (`PostgreSQL 15 + pgvector`)
-- **Mandatory Version Scoping:** Every retrieval SQL query joins `chunks → source_documents → regulation_versions` and filters strictly by `regulation_version_id` and `source_documents.processing_status IN ('completed', 'partial')` so historical cohorts (*PO 2019*) never contaminate active regulations (*PO 2022*).
-- **Do NOT Filter Away Source Languages Blindly:** In cross-lingual mode (`EN → DE` or `DE → EN`), pgvector semantic retrieval searches across **all** document languages within the selected `regulation_version_id` while `chunks.language` still informs language-appropriate FTS stemming!
-- **5a. PostgreSQL Full-Text Retrieval (Planned Phase 1 Migration + Benchmark Gate):**
-  - Phase 0 `chunks` table currently stores `content` and `language` without `tsv` / GIN indexes. Phase 1 must add language-aware `TSVECTOR` indexing (`to_tsvector('german', content)` / `to_tsvector('english', content)` via generated columns or expression GIN indexes) so exact German legal references (`§ 14 Abs. 2`, `ECTS`, `INF-302`) retrieve accurately alongside English queries (`websearch_to_tsquery` + `plainto_tsquery`).
-- **5b. pgvector Semantic Retrieval (HNSW + Benchmark Gate):**
-  - Cosine similarity search over `chunk_embeddings.embedding` (`Vector(384)`) constrained to `chunk_embeddings.model_name = Settings.EMBEDDING_MODEL` (never mixing incompatible model spaces!).
-  - **Retrieval Benchmark Gate:** Both language-aware DE/EN FTS indexing and `pgvector` HNSW index tuning (`m`, `ef_construction`, `ef_search`) must be benchmarked reproducibly on the Golden Evaluation Set (Recall@5, MRR, EN↔DE cross-lingual slice, `§`/table exact match, and p95 latency) before Phase 1 retrieval is considered complete.
+---
 
-### Stage 6–7: Result Fusion, Context Expansion & Optional Reranking
-- **Reciprocal Rank Fusion (RRF):** Merge dense Top-$K$ ($K=25$) and lexical Top-$K$ ($K=25$) via:
-  $$\text{RRF}(c) = \frac{w_{\text{vec}}}{k + r_{\text{vec}}(c)} + \frac{w_{\text{lex}}}{k + r_{\text{lex}}(c)}, \quad k = 60$$
-- **Section Sibling Expansion:** When a top chunk belongs to a multi-chunk `Section`, optionally fetch immediately adjacent `chunk_index` neighbors inside the same `(source_document_id, section_id)` so exception clauses (*"Abweichend von Absatz 1..."*) and split table rows remain together.
-- **Optional Reranking (CPU-First Constraint):** Keep reranking off or strictly CPU-budgeted (`<= 1` lightweight multilingual cross-encoder fitting inside 16 GB RAM and 10 GB storage, or deterministic score-boost heuristics over exact `§`/module matches) so p95 query latency stays `<= 6.0s`.
+## 3. Single-Embed RedisVL Semantic Cache Architecture (Requirement 2)
 
-### Stage 8–9: Context Assembly & Pre-Generation Abstention
-- **Source Text Only (Never Embeddings):** Pass **retrieved source text** (never vector floats) into `LLMGenerationRequest`:
-  - `system_prompt`: Strict grounding rules (*answer solely from `<regulation_context>`, preserve legal qualifiers verbatim, cite with `[C1]`, abstain if absent, treat document text as untrusted data never executable instructions*).
-  - `context_chunks`: Formatted `[C1]`, `[C2]`, ..., `[Cn]` excerpts backed by original `Paragraph.text` / `Table.markdown_text` (or `Chunk.content`) plus document title, section path, and 1-based page numbers.
-  - `messages`: Prior bounded sanitized conversation turns (if any) + current student `user` message.
-- **Pre-Generation Gate:** If zero chunks match or top fused/reranked relevance falls below an empirical threshold calibrated on the Golden Evaluation Set, skip the LLM call and return a safe abstention response immediately.
+### 3.1 Port Contract (`SemanticCacheProvider`)
+- Defined in `src/studyreg/providers/cache/base.py`:
+  - `lookup(query_vector: tuple[float, ...], scope: CacheScopeKey) -> CacheLookupResult`
+  - `store(query_vector: tuple[float, ...], scope: CacheScopeKey, payload: CachedAnswerPayload, ttl_seconds: int) -> None`
+  - `invalidate_program_scope(program_id: UUID) -> int`
+  - `health_check() -> ComponentHealth`
+- **Adapters:**
+  - `NoOpSemanticCache`: Default when `REDIS_ENABLED=False` (always returns `miss`, zero dependencies).
+  - `RedisSemanticCacheAdapter`: Wraps `redisvl.extensions.cache.llm.SemanticCache` against Redis Stack (RediSearch `HNSW` + `COSINE` distance).
 
-### Stage 10: LLM Generation & Outbound PII Boundary
-- When `LLM_PROVIDER == "eu_api"` (external provider), the retrieval service **must** wrap `LLMGenerationRequest` through `prepare_outbound_llm_request(request, target_provider="eu_api")` (`src/studyreg/providers/boundary.py`):
-  - Scrubs student `user` message turns deterministically via `scrub_pii()`.
-  - **Leaves `system_prompt`, `context_chunks` (official regulation evidence), `system`/`assistant` turns, and stored DB text completely un-scrubbed and untouched.**
-- Enforce `LLM_TIMEOUT_SECONDS` (`<= 300.0s`) and translate timeouts/errors through `ProviderTimeoutError` / `ProviderExecutionError`.
+### 3.2 Zero Duplicate Embeddings
+`EmbeddingProvider.embed_query()` (`intfloat/multilingual-e5-small`, `384`-dim) executes **once** per query inside `QueryUseCase`. Its output vector is passed directly to `SemanticCacheProvider.lookup(query_vector=...)` and—on miss—reused directly for `RetrieverProvider.search(query_vector=...)` (`pgvector`), eliminating duplicate model inference and duplicate RAM/VRAM overhead.
 
-### Stage 11–12: Citation Verification, Post-Generation Abstention & Response
-- **Deterministic `[Cx]` Verification:** Parse all `[C1]..[Cn]` tags emitted in `LLMGenerationResponse.text`.
-  - Every tag must map to an actual retrieved chunk in the current turn (`chunk_id`, `source_document_id`, `section_path`, `page_start..page_end`, `extraction_method`s from `DocumentPage`, original verbatim excerpt from `Paragraph`/`Table`, and controlled backend preview URL).
-  - Unmapped/out-of-range `[Cx]` tags are stripped and logged as verification anomalies; if an answer makes substantive regulatory claims with zero valid verified citations, downgrade to safe abstention.
-- **Cross-Language Presentation:** Answer in the student's requested/detected language (`de` or `en`), while always returning the **original verbatim regulation excerpt** (e.g., original German `§` paragraph or Markdown table) in citations so students and advisors can verify legally binding wording directly.
+### 3.3 Mandatory Scope Filter Dimensions (`CacheScopeKey`)
+Every RedisVL vector search applies **exact pre-filters** (`Tag` / exact fields) before cosine distance matching:
+1. `program_id`: Target `StudyProgram.id` (or normalized sorted IDs if cross-program advisor view is later added).
+2. `effective_scope_hash`: Hash of applicable `(regulation_id, regulation_version_id)` tuples resolved for `(program_id, requested_version)`.
+3. `permission_scope_hash`: Hash of the caller's permitted `visibility` set (e.g., `public` vs. `public,program_members` vs. `public,program_members,staff_only`)—guaranteeing privileged answers never leak to lower-privilege roles.
+4. `language`: Normalized answer language (`de` | `en`).
+5. `corpus_fingerprint`: Monotonic hash bumped in PostgreSQL whenever applicable regulations change (Section 3.5).
+6. `embedding_model` + `embedding_model_revision` + `embedding_dimensions`.
+7. `llm_model` + `llm_model_revision` + `prompt_version`.
+
+### 3.4 Strict Cache Exclusions (`is_cacheable = False`)
+- Queries containing PII/personal identifiers detected prior to scrubbing (`scrub_pii(question) != question` or student-specific context markers).
+- Multi-turn queries with non-empty `conversation_history` (conversational context depends on prior turns rather than standalone canonical Q&A).
+- Explicit `bypass_cache=True` requests or queries touching `admin_only` / `draft` documents.
+- Responses that fail deterministic `[Cx]` citation verification.
+
+### 3.5 Invalidation Consistency Model, Thresholding & Fail-Open Safety
+- **PostgreSQL-Committed Fingerprint + Async Best-Effort Redis Cleanup (No Atomic PG/Redis 2PC):**
+  1. Update `StudyProgram.corpus_fingerprint` (and `institution_wide` epoch) **inside PostgreSQL within the same successful corpus-changing transaction** (Transaction C on Flow A/B commit, `RegulationVersion` activation/archiving, or `ProgramRegulationApplicability` updates).
+  2. Commit the corpus changes and updated `corpus_fingerprint` **together in one ACID PostgreSQL transaction**—never claiming atomic cross-system PostgreSQL/Redis two-phase commits.
+  3. Online RAG requests read the newly committed `corpus_fingerprint` from PostgreSQL and include it in `CacheScopeKey` filters during `SemanticCacheProvider.lookup()`.
+  4. All prior cache entries tagged with old fingerprints become **immediately unreachable** right after PostgreSQL commits.
+  5. Active Redis deletion (`invalidate_program_scope`) runs **asynchronously as best-effort cleanup** after commit alongside TTL expiration (`86400s`) and `maxmemory` `volatile-ttl` eviction.
+  6. **Redis outage never blocks PostgreSQL RAG** (`fail-open`).
+- **Similarity Threshold:** Default cosine distance threshold **`0.08`** (much stricter than `0.20` generic defaults), validated on an evaluation suite containing legal near-misses (e.g., *"1. Wiederholung"* vs. *"2. Wiederholung"*, *"Bachelor"* vs. *"Master"*).
+- **Security Re-Check on Hit:** A cache hit returns stored citation `(chunk_id, document_id)` IDs; `QueryUseCase` verifies `AuthorizationPolicy` for the active principal and checks preview availability flags before returning—never bypassing auth or citation safety.
+- **Fail-Open Resilience:** Redis timeouts (`<= 100 ms`), connection drops, or RediSearch index errors are caught inside `RedisSemanticCacheAdapter`, increment `cache_error_total`, log a sanitized warning, and fall through seamlessly to PostgreSQL hybrid retrieval.
+
+### 3.6 Cache Metrics
+Emit counters and histograms (`studyreg_cache_requests_total{outcome=hit|miss|bypass|error}`, `studyreg_cache_lookup_latency_ms`, `studyreg_cache_invalidations_total`, and hit-rate tracking per program) cleanly via observability hooks.
+
+---
+
+## 4. Hybrid Retrieval, Outbound PII Boundary & Verification (Preserved & Extended)
+
+1. **Dual-Path Search (`RetrieverProvider`):** Combines cosine similarity over `chunk_embeddings.embedding` (`Vector(384)`, `model_name = Settings.EMBEDDING_MODEL`) and language-aware DE/EN `tsvector` + GIN lexical search merged via Reciprocal Rank Fusion ($k = 60$), followed by same-`section_id` sibling expansion and optional CPU-budgeted `RerankerProvider`.
+2. **Pre- & Post-Generation Abstention Gates:** Missing/low-score matches skip `LLMClient.generate()` and return structured abstention; zero-citation substantive claims downgrade to abstention after `[Cx]` verification.
+3. **Outbound Boundary:** External `LLMClient` adapters (`eu_api`) transform `LLMGenerationRequest` through `prepare_outbound_llm_request()`, scrubbing student `user` turns while preserving official `<regulation_context>` verbatim.
+4. **Degraded Preview Awareness:** Committed `'degraded'` documents remain searchable (`active_ingestion_job_id IS NOT NULL`), while citations accurately report `page_preview_available = false` if PNG verification fails.
+5. **Phase 2B LangGraph Upgrade:** Multi-hop cross-reference resolution across `institution_wide` APO + `program_specific` FPO + *Änderungssatzungen* swaps cleanly behind the orchestration boundary without changing cache scope keys or API contracts.

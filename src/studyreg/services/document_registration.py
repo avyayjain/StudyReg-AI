@@ -15,6 +15,7 @@ from studyreg.models import (
     IngestionEventType,
     IngestionJob,
     IngestionJobStatus,
+    IngestionJobType,
     ProcessingStatus,
     SourceDocument,
     UploadIntent,
@@ -167,6 +168,7 @@ class DocumentRegistrationService:
         try:
             job = IngestionJob(
                 source_document_id=persisted_doc.id,
+                job_type=IngestionJobType.INITIAL_INGESTION,
                 attempt_number=1,
                 status=IngestionJobStatus.PENDING,
             )
