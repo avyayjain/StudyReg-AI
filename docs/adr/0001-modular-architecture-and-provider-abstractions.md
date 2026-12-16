@@ -29,7 +29,7 @@ Adopt a **modular monolith organized by Clean Architecture / Ports & Adapters**:
      - `EmbeddingProvider` (`providers/embeddings/`)
      - `SemanticCacheProvider` (`providers/cache/`)
      - `DocumentParserProvider` (`ingestion/parsers/`)
-     - `RetrieverProvider` & `RerankerProvider` (`retrieval/`)
+     - `LexicalBM25RetrieverProvider`, `VectorRetrieverProvider`, `RetrieverProvider` (RRF `HybridRetriever`), & `RerankerProvider` (`retrieval/`) — see [ADR-0006](./0006-hybrid-bm25-vector-retrieval-and-reranking.md)
      - `IdentityProvider` & `AuthorizationPolicy` (`security/auth/`)
      - `DocumentStorage` (`storage/`)
 3. **Dependency Injection & Factories Without Plugin Frameworks:** Reject `entry_points`-based plugin discovery, dynamic code loading, or DI container frameworks. Concrete adapters are selected purely via centralized `Settings`, instantiated lazily by typed factories (`providers/factory.py`, `storage/factory.py`, and future cache/auth factories), and injected via FastAPI `Depends()` and worker composition roots.

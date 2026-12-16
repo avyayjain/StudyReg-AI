@@ -85,12 +85,15 @@ flowchart LR
 1. **Docling Feasibility Gate & `DocumentParserProvider`:**
    - Reproducibly benchmark Docling vs. **PyMuPDF (`fitz`) + Tesseract (`deu+eng`)** fallback (peak RAM inside 16 GB, disk footprint inside 10 GB, 80-page runtime `<= 180s`, *Studienverlaufsplan* table accuracy).
    - Implement `DocumentParserProvider`, section/table/chunk builders, derived-content repositories (`DocumentPage`..`ChunkEmbedding`), and CPU-first `LocalE5EmbeddingProvider` (`intfloat/multilingual-e5-small`) + concrete `LLMClient` adapters (`local` / `eu_api`).
-2. **Program-Aware Hybrid Retrieval & Benchmark Gate:**
-   - Define `RetrieverProvider`, `RerankerProvider`, and **`SemanticCacheProvider` with `NoOpSemanticCache`** default.
-   - Benchmark DE/EN `tsvector` + GIN expressions and `pgvector` HNSW parameters (`m`, `ef_construction`, `ef_search`) on Golden Dataset v1; verify **100% cross-program isolation** (`program_specific` + `shared` + `institution_wide` SQL predicate + `degraded` valid-corpus handling).
+  - *Note:* Phase 1D-B completes program and applicability repositories/services independently without adding retrieval code, migrations, or dependencies.
+
+2. **Program-Aware Hybrid BM25 + Vector Retrieval, Reranking & Benchmark Gate ([ADR-0006](./adr/0006-hybrid-bm25-vector-retrieval-and-reranking.md)):**
+   - Implement independent `LexicalBM25RetrieverProvider`, `VectorRetrieverProvider` (`pgvector`), RRF `HybridRetriever` (`RetrieverProvider`), `RerankerProvider` (multilingual cross-encoder with explicit fallback to fused RRF rankings—never silent vector-only fallback—preserving immutable source text & citation metadata), and **`SemanticCacheProvider` with `NoOpSemanticCache`** default.
+   - Enforce pre-filtering on all paths (`study_program_id`, `institution_id`, `regulation_version_id` / `is_current`, caller visibility, `degraded` valid-corpus handling) and configurable candidate/context limits (`BM25_TOP_K`, `VECTOR_TOP_K`, `RRF_K`, `RERANK_CANDIDATE_LIMIT`, `FINAL_CONTEXT_TOP_K`).
+   - Run the reproducible 4-system bilingual DE/EN retrieval evaluation (**BM25 only** vs. **Vector only** vs. **Hybrid RRF** vs. **Hybrid RRF + Multilingual Cross-Encoder Reranker**) measuring **Recall@K**, **Precision@K**, **MRR**, **nDCG@K**, **latency**, and **RAM/VRAM/disk resource consumption**, alongside `pgvector` HNSW tuning and Scoped BM25 vs. Dockerized ParadeDB `pg_search` verification; verify **100% cross-program isolation**.
 3. **Q&A, Citations & Controlled Preview Endpoints:**
    - Implement `GET /api/v1/versions/{id}/documents`, `GET /api/v1/documents/{id}/pages/{page}/preview`, `POST /api/v1/query`, `GET /api/v1/citations/{chunk_id}`, `POST /api/v1/feedback`, and admin job diagnostics routes with strict authorization checks.
-4. **Exit Criteria:** Golden Dataset gates pass (Faithfulness ≥ 95%, Citation Match ≥ 92%, Recall@5 ≥ 88%, Safe Abstention ≥ 95%, Cross-Program Leakage = 0%).
+4. **Exit Criteria:** Golden Dataset and 4-system retrieval evaluation gates pass (Faithfulness ≥ 95%, Citation Match ≥ 92%, Recall@5 ≥ 88%, measurable Precision@K / MRR / nDCG@K and resource targets met by Hybrid RRF + Cross-Encoder Reranker, Safe Abstention ≥ 95%, Cross-Program Leakage = 0%, reranker-unavailable RRF fallback verified).
 
 ---
 

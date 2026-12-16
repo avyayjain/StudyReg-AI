@@ -13,7 +13,8 @@
 | **Backend Language & Runtime** | **Python 3.11** (`>=3.11,<3.13`) | Phase 0 (Implemented) | Modular monolith (Clean Architecture / Ports & Adapters), FastAPI, PDF pipelines, workers |
 | **Backend API** | **FastAPI + Pydantic v2 + Uvicorn** | Phase 0 (`/health/*`, `/upload`), Phase 1+ (Full REST) | Stateless HTTP controllers, DI composition, OpenAPI schemas, streaming responses |
 | **Frontend UI** | **React + TypeScript + Vite + Tailwind CSS** | Phase 1 UI | Standalone SPA consuming FastAPI REST (program selector, Q&A, citation & PNG preview inspector, coordinator/admin portals) |
-| **Database & Vector Store** | **PostgreSQL 15 + `pgvector` 1.0.0** | Phase 0 (Implemented) | Authoritative ACID store for programs, applicability, regulations, chunks, `Vector(384)`, DE/EN `tsvector`, `ingestion_jobs`, auth/memberships, audit/query logs |
+| **Database & Vector Store** | **PostgreSQL 15 + `pgvector` 1.0.0** | Phase 0 (Implemented) | Authoritative ACID store for programs, applicability, regulations, chunks, `Vector(384)`, `ingestion_jobs`, auth/memberships, audit/query logs |
+| **Hybrid Search, BM25 & Reranking** | **True BM25 (`LexicalBM25RetrieverProvider`) + `pgvector` + RRF (`k=60`) + Multilingual Cross-Encoder (`RerankerProvider`)** | Phase 1E (Benchmark-Gated) | Independent BM25 + dense retrieval, rank fusion (RRF), CPU-budgeted DE/EN cross-encoder reranking with fused-RRF fallback ([ADR-0006](./adr/0006-hybrid-bm25-vector-retrieval-and-reranking.md)) |
 | **Semantic Cache (Optional)** | **Redis Stack (7.2+ / 8+ with RediSearch) + `redisvl` (`SemanticCache`)** | Phase 2A / Scalability Stage 2 (`NoOpSemanticCache` in dev) | Ephemeral metadata-filtered semantic answer cache + distributed API rate limiting; fail-open to PostgreSQL RAG |
 | **Connection Pooling** | **PgBouncer** (transaction pooling) | Scalability Stage 2 | Protects PostgreSQL `max_connections` when scaling stateless FastAPI + worker replicas |
 | **Object & File Storage** | **`LocalDocumentStorage`** (dev) / **S3-compatible adapter (MinIO / EU S3)** | Stage 1 Implemented (Local) / Stage 2 (S3) | Immutable source PDFs (`documents/...`) & attempt-scoped PNG previews (`pages/.../generations/{job_id}/`) behind `DocumentStorage` |
@@ -48,8 +49,16 @@ We explicitly evaluated `redisvl` (`SemanticCache`) against our Python 3.11, Pos
 ### 2.4 Python Packaging, Auth & Dependencies Policy
 - Runtime dependencies in `pyproject.toml` remain minimal until each stage implements its adapter:
   - *Already installed:* FastAPI, `python-multipart`, Uvicorn, Pydantic v2, Pydantic Settings, SQLAlchemy 2.x, `psycopg[binary]` 3, `pgvector`, Alembic, HTTPX.
-  - *Stage additions as each capability lands:* PyMuPDF + `pytesseract` (+ gated `docling`) during extraction stage; `sentence-transformers` (CPU) or EU API client during embedding/LLM stage; `PyJWT[crypto]` during Phase 1D OIDC auth; `redisvl` (optional extra `studyreg-ai[cache]`) during Phase 2A; `boto3` / S3 client (optional extra `studyreg-ai[s3]`) during Stage 2; `langchain` / `langgraph` during Phase 2B.
+  - *Stage additions as each capability lands:* PyMuPDF + `pytesseract` (+ gated `docling`) during extraction stage; `sentence-transformers` (CPU) or EU API client during embedding/LLM stage; `PyJWT[crypto]` during Phase 1D OIDC auth; benchmark-selected true BM25 + multilingual cross-encoder packages during Phase 1E; `redisvl` (optional extra `studyreg-ai[cache]`) during Phase 2A; `boto3` / S3 client (optional extra `studyreg-ai[s3]`) during Stage 2; `langchain` / `langgraph` during Phase 2B.
 - This ensures zero unused packages bloat development laptops inside the 10 GB storage budget.
+
+### 2.5 BM25 Lexical Engine & Cross-Encoder Reranker Evaluation (`ADR-0006`)
+- **Explicit Distinction From PostgreSQL FTS:** Standard PostgreSQL `ts_rank` and `ts_rank_cd` over `tsvector` + GIN indexes compute heuristic TF/proximity weights rather than Okapi BM25 TF saturation ($k_1$), length normalization ($b$), or true IDF. Documentation and code never describe `ts_rank` / `ts_rank_cd` as BM25.
+- **ParadeDB `pg_search` Evaluation:** Supports PostgreSQL 15+, Tantivy `USING paradedb` / `paradedb.score()` BM25, German/English Snowball tokenization, and MVCC SQL pushdown filters. **However:**
+  - *Windows 11 Development:* `pg_search` (`pgrx` Rust extension) has **no native Windows build**, requiring Linux Docker (`paradedb/paradedb`) instead of native Windows PostgreSQL 15.
+  - *Licensing:* Community Edition uses **AGPL-3.0** (network-service source disclosure obligations requiring institutional legal review unless commercially licensed).
+- **Cross-Platform Selected Baseline vs. Benchmark Candidate:** Keep lexical retrieval behind `LexicalBM25RetrieverProvider` using **Scoped Application BM25** (e.g., MIT/Apache-2.0 `bm25s` over PostgreSQL program/visibility pre-filtered chunks keyed by committed `effective_corpus_fingerprint`) as the permissive, Windows 11 + PostgreSQL 15 baseline, and benchmark **Dockerized ParadeDB `pg_search`** alongside it during the Phase 1E retrieval gate before finalizing production packaging.
+- **Multilingual Cross-Encoder Reranker:** Benchmark CPU-friendly multilingual cross-encoders (e.g., quantized/ONNX `BAAI/bge-reranker-v2-m3` vs lightweight multilingual MiniLM/DeBERTa candidates) on German/English regulations within the 16 GB RAM / 2 GB VRAM / 10 GB AI disk budget, with explicit fallback to RRF-fused rankings if unavailable.
 
 ---
 
@@ -58,7 +67,7 @@ We explicitly evaluated `redisvl` (`SemanticCache`) against our Python 3.11, Pos
 | Excluded Technology | Rationale |
 | :--- | :--- |
 | **Dedicated Vector DB (Qdrant/Pinecone/Milvus)** | Unnecessary at institutional corpus scale (`<= 250k` chunks); `pgvector` provides ACID relational + applicability + visibility SQL joins in one transaction. Redis RediSearch caches *answers*, not raw document chunks. |
-| **Elasticsearch / OpenSearch** | PostgreSQL `to_tsvector('german' / 'english', ...)` + GIN indexes handle exact `§` and module matching alongside `pgvector`. |
+| **Elasticsearch / OpenSearch** | Unnecessary JVM cluster footprint under the 16 GB RAM budget; program-scoped true BM25 (`LexicalBM25RetrieverProvider`) + `pgvector` keeps PostgreSQL 15 as the single source of truth ([ADR-0006](./adr/0006-hybrid-bm25-vector-retrieval-and-reranking.md)). |
 | **Celery + RabbitMQ / Redis Job Broker** | Replaced cleanly by PostgreSQL `ingestion_jobs` + lease fencing + keyset polling; survives restarts and simplifies reconciliation without distributed queue state drift. |
 | **Kubernetes / Service Mesh / Kafka** | Deferred unless multi-region/high-RPS fleet orchestration is empirically justified; Docker Compose + reverse proxy handles Stage 1–2 cleanly. |
 | **Dynamic Plugin Frameworks (`stevedore` / `entry_points`)** | Unnecessary indirection; typed Python `Protocol` ports + Pydantic-validated factories (`providers/factory.py`) keep DI explicit and statically checkable. |
@@ -67,4 +76,4 @@ We explicitly evaluated `redisvl` (`SemanticCache`) against our Python 3.11, Pos
 
 ## 4. Provider Configuration & Readiness Matrix
 
-Existing contracts in `src/studyreg/providers/` (`EmbeddingProvider`, `LLMClient`, `OutboundLLMRequest`, `create_embedding_provider`, `create_llm_client`) are preserved and extended by adding corresponding settings groups (`CACHE_PROVIDER`: `none | redis`, `REDIS_URL`, `CACHE_SIMILARITY_THRESHOLD`, `CACHE_TTL_SECONDS`, `AUTH_PROVIDER`: `dev | oidc`, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, `STORAGE_PROVIDER`: `local | s3`, `PARSER_PROVIDER`: `pymupdf | docling`), maintaining strict fail-closed validation and zero production fallbacks to `mock` or `dev` test doubles.
+Existing contracts in `src/studyreg/providers/` (`EmbeddingProvider`, `LLMClient`, `OutboundLLMRequest`, `create_embedding_provider`, `create_llm_client`) are preserved and extended by adding corresponding settings groups (`CACHE_PROVIDER`: `none | redis`, `REDIS_URL`, `CACHE_SIMILARITY_THRESHOLD`, `CACHE_TTL_SECONDS`, `AUTH_PROVIDER`: `dev | oidc`, `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`, `STORAGE_PROVIDER`: `local | s3`, `PARSER_PROVIDER`: `pymupdf | docling`, `BM25_PROVIDER`: `scoped_python | paradedb`, `BM25_TOP_K`, `VECTOR_TOP_K`, `RRF_K`, `RERANK_CANDIDATE_LIMIT`, `FINAL_CONTEXT_TOP_K`, `RERANKER_PROVIDER`, `RERANKER_TIMEOUT_SECONDS`), maintaining strict fail-closed validation and zero production fallbacks to `mock` or `dev` test doubles (while reranker failures fall back strictly to fused RRF rankings).
