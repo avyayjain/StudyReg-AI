@@ -18,7 +18,10 @@ from scripts.benchmarks.pdf_extraction.adapters.common import (
     TableCell,
     TextBlock,
 )
-from scripts.benchmarks.pdf_extraction.environment import inspect_tesseract
+from scripts.benchmarks.pdf_extraction.environment import (
+    check_ocr_prerequisites,
+    inspect_tesseract,
+)
 
 
 def _independent_pdf_page_count(pdf_path: Path) -> int | None:
@@ -132,10 +135,15 @@ class DoclingBenchmarkAdapter:
         self,
         *,
         cpu_threads: int = 4,
-        ocr_engine: str = "auto",
+        ocr_engine: str = "tesseract_cli",
         ocr_languages: str = "deu+eng",
         artifacts_path: Path | None = None,
     ) -> None:
+        if ocr_engine != "tesseract_cli":
+            raise ValueError(
+                "DoclingBenchmarkAdapter requires ocr_engine='tesseract_cli' "
+                "for baseline comparability."
+            )
         self.cpu_threads = cpu_threads
         self.requested_ocr_engine = ocr_engine
         self.requested_ocr_languages = ocr_languages
@@ -153,7 +161,6 @@ class DoclingBenchmarkAdapter:
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import (
             PdfPipelineOptions,
-            RapidOcrOptions,
             TesseractCliOcrOptions,
         )
         from docling.document_converter import DocumentConverter, PdfFormatOption
@@ -173,23 +180,17 @@ class DoclingBenchmarkAdapter:
         requested_langs = [
             part.strip() for part in self.requested_ocr_languages.split("+") if part.strip()
         ]
+        ocr_check = check_ocr_prerequisites(self._tess_info, required_languages=requested_langs)
         available_tess_langs = [
             lang for lang in requested_langs if lang in set(self._tess_info.languages)
         ]
 
-        if self.requested_ocr_engine == "tesseract_cli" or (
-            self.requested_ocr_engine == "auto" and self._tess_info.found and available_tess_langs
-        ):
-            pipeline_opts.ocr_options = TesseractCliOcrOptions(
-                lang=available_tess_langs or ["eng"],
-                tesseract_cmd=self._tess_info.executable or "tesseract",
-            )
-            active_ocr_engine = "tesseract_cli"
-            active_ocr_langs = "+".join(available_tess_langs or ["eng"])
-        else:
-            pipeline_opts.ocr_options = RapidOcrOptions()
-            active_ocr_engine = "rapidocr"
-            active_ocr_langs = "rapidocr_default"
+        pipeline_opts.ocr_options = TesseractCliOcrOptions(
+            lang=available_tess_langs or ["eng"],
+            tesseract_cmd=self._tess_info.executable or "tesseract",
+        )
+        active_ocr_engine = "tesseract_cli"
+        active_ocr_langs = "+".join(available_tess_langs) if ocr_check["ready"] else None
 
         converter = DocumentConverter(
             format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_opts)}
@@ -216,6 +217,7 @@ class DoclingBenchmarkAdapter:
             "active_ocr_engine": active_ocr_engine,
             "requested_ocr_languages": self.requested_ocr_languages,
             "active_ocr_languages": active_ocr_langs,
+            "ocr_prerequisites": ocr_check,
         }
         return init_s
 
@@ -225,13 +227,11 @@ class DoclingBenchmarkAdapter:
         doc_id: str,
         pdf_path: Path,
         expected_source_page_count: int | None = None,
+        strict_ocr_prereq: bool = True,
     ) -> DocumentExtractionResult:
         """Convert one PDF with initialized Docling converter using verified source page count."""
         if self._converter is None:
             raise RuntimeError("DoclingBenchmarkAdapter.initialize() must be called first.")
-
-        from docling.datamodel.base_models import ConversionStatus
-        from docling_core.types.doc import PictureItem, SectionHeaderItem, TableItem, TextItem
 
         indep_pages = _independent_pdf_page_count(pdf_path)
         if expected_source_page_count is not None and expected_source_page_count > 0:
@@ -240,6 +240,26 @@ class DoclingBenchmarkAdapter:
             authoritative_pages = indep_pages
         else:
             authoritative_pages = 0
+
+        requested_langs = [
+            part.strip() for part in self.requested_ocr_languages.split("+") if part.strip()
+        ]
+        ocr_check = check_ocr_prerequisites(self._tess_info, required_languages=requested_langs)
+        if strict_ocr_prereq and not ocr_check["ready"]:
+            return DocumentExtractionResult(
+                doc_id=doc_id,
+                backend="docling_cpu",
+                source_page_count=authoritative_pages,
+                failed_pages=(
+                    list(range(1, authoritative_pages + 1)) if authoritative_pages > 0 else []
+                ),
+                error=f"{ocr_check['status']}: {'; '.join(ocr_check['issues'])}",
+                conversion_seconds=0.0,
+                extra_metadata={**self.metadata, "ocr_prerequisites": ocr_check},
+            )
+
+        from docling.datamodel.base_models import ConversionStatus
+        from docling_core.types.doc import PictureItem, SectionHeaderItem, TableItem, TextItem
 
         t0 = time.perf_counter()
         try:
@@ -373,16 +393,8 @@ class DoclingBenchmarkAdapter:
                 }
             elif doc_pages_keys:
                 covered_pages = {p_no for p_no in doc_pages_keys if p_no not in failed_pages}
-            elif docling_reported_pages > 0:
-                covered_pages = {
-                    p_no
-                    for p_no in range(1, min(docling_reported_pages, authoritative_pages) + 1)
-                    if p_no not in failed_pages
-                }
             else:
-                covered_pages = (set(page_blocks) | set(page_tables) | set(page_figures)) - set(
-                    failed_pages
-                )
+                covered_pages = set()
 
             partial_status_error: str | None = None
             is_partial = conv_res.status == ConversionStatus.PARTIAL_SUCCESS

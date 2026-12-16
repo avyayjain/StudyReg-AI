@@ -17,7 +17,10 @@ from scripts.benchmarks.pdf_extraction.adapters.common import (
     TableCell,
     TextBlock,
 )
-from scripts.benchmarks.pdf_extraction.environment import inspect_tesseract
+from scripts.benchmarks.pdf_extraction.environment import (
+    check_ocr_prerequisites,
+    inspect_tesseract,
+)
 
 NATIVE_MIN_ALNUM_CHARS = 40
 OCR_DPI = 300
@@ -144,13 +147,20 @@ class PyMuPDFTesseractBenchmarkAdapter:
         except md.PackageNotFoundError:
             pkg_ver = getattr(fitz, "VersionBind", "unknown")
 
+        requested_langs = [
+            part.strip() for part in self.requested_ocr_languages.split("+") if part.strip()
+        ]
+        ocr_check = check_ocr_prerequisites(self._tess_info, required_languages=requested_langs)
         init_s = time.perf_counter() - t0
         self.metadata = {
             "backend": "pymupdf_tesseract",
             "pymupdf_version": pkg_ver,
             "tesseract": self._tess_info.to_dict(),
+            "requested_ocr_engine": "tesseract_cli",
+            "active_ocr_engine": "tesseract_cli",
             "requested_ocr_languages": self.requested_ocr_languages,
-            "active_ocr_languages": self.active_ocr_languages,
+            "active_ocr_languages": self.active_ocr_languages if ocr_check["ready"] else None,
+            "ocr_prerequisites": ocr_check,
             "ocr_dpi": self.ocr_dpi,
         }
         return init_s
@@ -161,14 +171,40 @@ class PyMuPDFTesseractBenchmarkAdapter:
         doc_id: str,
         pdf_path: Path,
         expected_source_page_count: int | None = None,
+        strict_ocr_prereq: bool = True,
     ) -> DocumentExtractionResult:
         """Extract all pages of `pdf_path` into the shared normalized schema."""
-        import pymupdf as fitz
-
         t0 = time.perf_counter()
         pages_out: list[ExtractedPage] = []
         failed_pages: list[int] = []
         source_page_count = int(expected_source_page_count) if expected_source_page_count else 0
+
+        requested_langs = [
+            part.strip() for part in self.requested_ocr_languages.split("+") if part.strip()
+        ]
+        ocr_check = check_ocr_prerequisites(self._tess_info, required_languages=requested_langs)
+        if strict_ocr_prereq and not ocr_check["ready"]:
+            if source_page_count <= 0:
+                try:
+                    import pymupdf as fitz
+
+                    with fitz.open(pdf_path) as probe:
+                        source_page_count = int(probe.page_count)
+                except Exception:
+                    pass
+            return DocumentExtractionResult(
+                doc_id=doc_id,
+                backend="pymupdf_tesseract",
+                source_page_count=source_page_count,
+                failed_pages=(
+                    list(range(1, source_page_count + 1)) if source_page_count > 0 else []
+                ),
+                error=f"{ocr_check['status']}: {'; '.join(ocr_check['issues'])}",
+                conversion_seconds=0.0,
+                extra_metadata={**self.metadata, "ocr_prerequisites": ocr_check},
+            )
+
+        import pymupdf as fitz
 
         try:
             with fitz.open(pdf_path) as doc:

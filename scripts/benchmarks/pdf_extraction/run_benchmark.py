@@ -13,11 +13,13 @@ from typing import Any
 from scripts.benchmarks.pdf_extraction.adapters.common import DocumentExtractionResult
 from scripts.benchmarks.pdf_extraction.environment import (
     assert_no_local_path_disclosure,
+    check_ocr_prerequisites,
     collect_host_environment_summary,
     collect_huggingface_model_licenses,
     collect_installed_package_licenses,
     evaluate_docling_licensing,
     evaluate_storage_preflight,
+    inspect_tesseract,
     measure_directory_size,
 )
 from scripts.benchmarks.pdf_extraction.manifest import (
@@ -172,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     env_summary = collect_host_environment_summary(REPO_ROOT)
+    ocr_prereq = check_ocr_prerequisites(inspect_tesseract())
     preflight = evaluate_storage_preflight(
         repo_root=REPO_ROOT,
         disk_target=DEFAULT_BENCHMARK_HOME,
@@ -256,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     candidate_quality: dict[str, Any] | None = None
 
     if preflight.passed:
-        if dataset_report_dict["ready"] and annotations_obj is not None:
+        if dataset_report_dict["ready"] and annotations_obj is not None and ocr_prereq["ready"]:
             local_tmp_runs = args.scratch_dir / "runs"
             if args.pymupdf_python.is_file():
                 base_ext_dir = local_tmp_runs / "pymupdf_extractions"
@@ -343,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         candidate_runtime=candidate_run,
         candidate_resources=cand_resources_for_gate,
         licensing_all_clear=docling_lic_clear,
+        ocr_prereq_ready=bool(ocr_prereq["ready"]),
+        ocr_prereq_info=ocr_prereq,
     )
 
     report = {
@@ -352,6 +357,7 @@ def main(argv: list[str] | None = None) -> int:
             "bits": 64 if sys.maxsize > 2**32 else 32,
         },
         "host_environment": env_summary,
+        "ocr_prerequisites": ocr_prereq,
         "storage_preflight": preflight.to_dict(),
         "isolated_env_sizes_bytes": {
             "pymupdf_env": measure_directory_size(pymupdf_env_root),

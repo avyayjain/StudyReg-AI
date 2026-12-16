@@ -828,7 +828,15 @@ def test_docling_adapter_coverage_provenance_failure_and_ocr_attribution(
 
     pdf_file = tmp_path / "sample.pdf"
     pdf_file.write_bytes(b"%PDF-1.4 dummy")
+    from scripts.benchmarks.pdf_extraction.environment import TesseractInfo
+
     adapter = DoclingBenchmarkAdapter()
+    adapter._tess_info = TesseractInfo(
+        found=True,
+        languages=["deu", "eng"],
+        has_deu=True,
+        has_eng=True,
+    )
 
     # 1. Docling reports 2 pages on 4-page PDF + missing prov + native/scanned/unknown OCR
     doc_partial_pages = _FakeDoc(
@@ -898,6 +906,58 @@ def test_docling_adapter_coverage_provenance_failure_and_ocr_attribution(
     assert res_fail.source_page_count == 5
     assert res_fail.page_coverage_ratio == 0.0
     assert res_fail.failed_pages == [1, 2, 3, 4, 5]
+
+    # 5. Source 10 pages, Docling num_pages()=10 WITHOUT page map or doc.pages -> NOT 100%
+    adapter._converter = _FakeConverter(_ConvRes(_Status.SUCCESS, _FakeDoc(10, []), []))
+    res_no_evidence = adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=pdf_file, expected_source_page_count=10
+    )
+    assert res_no_evidence.source_page_count == 10
+    assert res_no_evidence.page_coverage_ratio == 0.0
+    assert len(res_no_evidence.missing_pages) == 10
+
+    # 6. Source 10 pages, valid page map covers 8 -> 80% coverage
+    adapter._converter = _FakeConverter(
+        _ConvRes(
+            _Status.SUCCESS,
+            _FakeDoc(10, [_TextItem("P1", [_Prov(1)])]),
+            [_PageObj(i, cells=[_Cell(False)]) for i in range(8)],
+        )
+    )
+    res_80pct = adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=pdf_file, expected_source_page_count=10
+    )
+    assert res_80pct.page_coverage_ratio == pytest.approx(0.8)
+    assert res_80pct.missing_pages == [9, 10]
+
+    # 7. Source 10 pages, valid page map covers all 10 cleanly -> 100% coverage
+    adapter._converter = _FakeConverter(
+        _ConvRes(
+            _Status.SUCCESS,
+            _FakeDoc(10, []),
+            [_PageObj(i, cells=[_Cell(False)]) for i in range(10)],
+        )
+    )
+    res_100pct = adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=pdf_file, expected_source_page_count=10
+    )
+    assert res_100pct.page_coverage_ratio == 1.0
+    assert res_100pct.missing_pages == []
+
+    # 8. Source 10 pages, page 5 invalid -> failed/missing, 90% coverage
+    adapter._converter = _FakeConverter(
+        _ConvRes(
+            _Status.PARTIAL_SUCCESS,
+            _FakeDoc(10, []),
+            [_PageObj(i, cells=[_Cell(False)], is_valid=(i != 4)) for i in range(10)],
+        )
+    )
+    res_invalid_p5 = adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=pdf_file, expected_source_page_count=10
+    )
+    assert res_invalid_p5.failed_pages == [5]
+    assert 5 in res_invalid_p5.missing_pages
+    assert res_invalid_p5.page_coverage_ratio == pytest.approx(0.9)
 
 
 def test_reading_order_omission_penalty_and_gate_rejection() -> None:
@@ -1275,3 +1335,268 @@ def test_run_backend_selects_80p_gate_by_verified_actual_pages_not_manifest_flag
     out = json.loads(out_json.read_text(encoding="utf-8"))
     assert out["gate_80p_doc_ids"] == []
     assert out["gate_80p_median_seconds"] is None
+
+
+def test_gpu_snapshot_serialization_and_host_environment_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GpuSnapshot serializes GPU fields only cleanly without local paths."""
+    from scripts.benchmarks.pdf_extraction import environment as env_mod
+    from scripts.benchmarks.pdf_extraction.environment import (
+        DiskSnapshot,
+        GpuSnapshot,
+        MemorySnapshot,
+        TesseractInfo,
+        assert_no_local_path_disclosure,
+        collect_host_environment_summary,
+    )
+
+    gpu_full = GpuSnapshot(
+        present=True,
+        name="NVIDIA GeForce MX330",
+        total_vram_mb=2048,
+        used_vram_mb=128,
+        tool="nvidia-smi",
+    ).to_dict()
+    assert gpu_full == {
+        "present": True,
+        "name": "NVIDIA GeForce MX330",
+        "total_vram_mb": 2048,
+        "used_vram_mb": 128,
+        "tool": "nvidia-smi",
+    }
+    assert "found" not in gpu_full
+
+    gpu_absent = GpuSnapshot(present=False).to_dict()
+    assert gpu_absent == {
+        "present": False,
+        "name": None,
+        "total_vram_mb": None,
+        "used_vram_mb": None,
+        "tool": "nvidia-smi",
+    }
+
+    gpu_no_vram = GpuSnapshot(
+        present=True,
+        name="Unknown GPU",
+        total_vram_mb=None,
+        used_vram_mb=None,
+    ).to_dict()
+    assert gpu_no_vram["present"] is True
+    assert gpu_no_vram["total_vram_mb"] is None
+    assert gpu_no_vram["used_vram_mb"] is None
+
+    monkeypatch.setattr(
+        env_mod,
+        "inspect_disk_usage",
+        lambda _p: DiskSnapshot(r"C:\Users\alice\repo", 500, 200, 300),
+    )
+    monkeypatch.setattr(env_mod, "inspect_memory_status", lambda: MemorySnapshot(16000, 8000))
+    monkeypatch.setattr(
+        env_mod,
+        "inspect_gpu",
+        lambda: GpuSnapshot(
+            present=True, name="NVIDIA GeForce MX330", total_vram_mb=2048, used_vram_mb=0
+        ),
+    )
+    monkeypatch.setattr(
+        env_mod,
+        "inspect_tesseract",
+        lambda: TesseractInfo(
+            found=True,
+            executable=r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            tessdata_dir=r"C:\Program Files\Tesseract-OCR\tessdata",
+            version="5.4.0",
+            languages=["deu", "eng"],
+            has_deu=True,
+            has_eng=True,
+        ),
+    )
+    monkeypatch.setattr(env_mod, "measure_directory_size", lambda _p: 123456)
+
+    host = collect_host_environment_summary(tmp_path)
+    assert host["gpu"] == gpu_full | {"used_vram_mb": 0}
+    assert host["tesseract"] == {
+        "found": True,
+        "version": "5.4.0",
+        "languages": ["deu", "eng"],
+        "has_deu": True,
+        "has_eng": True,
+    }
+    assert_no_local_path_disclosure(host)
+
+
+def test_ocr_comparability_and_deu_eng_prerequisites_blocking_and_init_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """OCR prerequisite check enforces deu+eng comparability while keeping init diagnostics."""
+    from scripts.benchmarks.pdf_extraction import environment as env_mod
+    from scripts.benchmarks.pdf_extraction import run_benchmark
+    from scripts.benchmarks.pdf_extraction.adapters.docling_adapter import DoclingBenchmarkAdapter
+    from scripts.benchmarks.pdf_extraction.adapters.pymupdf_tesseract import (
+        PyMuPDFTesseractBenchmarkAdapter,
+    )
+    from scripts.benchmarks.pdf_extraction.environment import (
+        TesseractInfo,
+        assert_no_local_path_disclosure,
+        check_ocr_prerequisites,
+    )
+
+    # 1. Missing Tesseract binary
+    miss_bin = check_ocr_prerequisites(
+        TesseractInfo(found=False, executable=r"C:\secret\tess.exe", tessdata_dir=r"C:\secret\td")
+    )
+    assert miss_bin["ready"] is False
+    assert miss_bin["status"] == "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
+    assert miss_bin["missing_languages"] == ["deu", "eng"]
+    assert_no_local_path_disclosure(miss_bin)
+
+    # 2. Missing deu
+    miss_deu = check_ocr_prerequisites(
+        TesseractInfo(found=True, languages=["eng", "osd"], has_deu=False, has_eng=True)
+    )
+    assert miss_deu["ready"] is False
+    assert miss_deu["status"] == "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
+    assert miss_deu["missing_languages"] == ["deu"]
+
+    # 3. Missing eng
+    miss_eng = check_ocr_prerequisites(
+        TesseractInfo(found=True, languages=["deu"], has_deu=True, has_eng=False)
+    )
+    assert miss_eng["ready"] is False
+    assert miss_eng["missing_languages"] == ["eng"]
+
+    # 4. Both deu + eng present
+    ok_ocr = check_ocr_prerequisites(
+        TesseractInfo(found=True, languages=["deu", "eng", "osd"], has_deu=True, has_eng=True)
+    )
+    assert ok_ocr["ready"] is True
+    assert ok_ocr["status"] == "OCR_PREREQUISITE_READY"
+    assert ok_ocr["missing_languages"] == []
+
+    # 5. Matching Tesseract engine/language defaults & RapidOCR rejection
+    with pytest.raises(ValueError):
+        DoclingBenchmarkAdapter(ocr_engine="rapidocr")
+
+    monkeypatch.setattr(
+        "scripts.benchmarks.pdf_extraction.adapters.pymupdf_tesseract.inspect_tesseract",
+        lambda: TesseractInfo(found=True, languages=["eng"], has_deu=False, has_eng=True),
+    )
+    monkeypatch.setattr(
+        "scripts.benchmarks.pdf_extraction.adapters.docling_adapter.inspect_tesseract",
+        lambda: TesseractInfo(found=True, languages=["eng"], has_deu=False, has_eng=True),
+    )
+    base_adapter = PyMuPDFTesseractBenchmarkAdapter()
+    cand_adapter = DoclingBenchmarkAdapter()
+    assert base_adapter.requested_ocr_languages == cand_adapter.requested_ocr_languages == "deu+eng"
+    assert cand_adapter.requested_ocr_engine == "tesseract_cli"
+
+    # Both adapters refuse full document conversion when deu is missing
+    dummy_pdf = tmp_path / "doc.pdf"
+    dummy_pdf.write_bytes(b"%PDF-1.4 x")
+    base_blocked = base_adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=dummy_pdf, expected_source_page_count=3
+    )
+    assert base_blocked.source_page_count == 3
+    assert base_blocked.error is not None
+    assert "BLOCKED_OCR_LANGUAGE_PREREQUISITE" in base_blocked.error
+
+    cand_adapter._converter = object()
+    cand_blocked = cand_adapter.convert_document(
+        doc_id="DOC-DE-01", pdf_path=dummy_pdf, expected_source_page_count=3
+    )
+    assert cand_blocked.source_page_count == 3
+    assert cand_blocked.error is not None
+    assert "BLOCKED_OCR_LANGUAGE_PREREQUISITE" in cand_blocked.error
+
+    # 6. Full quality comparison blocked in run_benchmark while init-only diagnostics still work
+    fake_base_py = tmp_path / "envs" / "pymupdf" / "Scripts" / "python.exe"
+    fake_cand_py = tmp_path / "envs" / "docling" / "Scripts" / "python.exe"
+    fake_base_py.parent.mkdir(parents=True)
+    fake_cand_py.parent.mkdir(parents=True)
+    fake_base_py.write_text("", encoding="utf-8")
+    fake_cand_py.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        run_benchmark,
+        "collect_host_environment_summary",
+        lambda _r: {
+            "os": "Windows",
+            "gpu": {
+                "present": False,
+                "name": None,
+                "total_vram_mb": None,
+                "used_vram_mb": None,
+                "tool": "nvidia-smi",
+            },
+            "tesseract": {
+                "found": True,
+                "version": "5.4",
+                "languages": ["eng"],
+                "has_deu": False,
+                "has_eng": True,
+            },
+            "repo_and_venv_bytes": 1000,
+        },
+    )
+    monkeypatch.setattr(
+        run_benchmark,
+        "inspect_tesseract",
+        lambda: TesseractInfo(found=True, languages=["eng"], has_deu=False, has_eng=True),
+    )
+    monkeypatch.setattr(
+        run_benchmark,
+        "evaluate_storage_preflight",
+        lambda **_kw: env_mod.PreflightDecision(
+            True, "PREFLIGHT_PASSED", "ok", 10**11, 9**11, 1000, 1000, 2000
+        ),
+    )
+    monkeypatch.setattr(run_benchmark, "collect_installed_package_licenses", lambda _p: [])
+    monkeypatch.setattr(run_benchmark, "collect_huggingface_model_licenses", lambda _p: [])
+
+    seen_modes: list[tuple[str, str]] = []
+
+    def _fake_subproc(*, backend: str, mode: str, **_kw: Any) -> dict[str, Any]:
+        seen_modes.append((backend, mode))
+        return {
+            "backend": backend,
+            "mode": mode,
+            "init_seconds": 1.2,
+            "resources": {
+                "min_system_avail_ram_bytes": 8 * 1024**3,
+                "cache_size_bytes": 0,
+                "peak_scratch_bytes": 0,
+                "disk_after_free_bytes": 50 * 1024**3,
+            },
+        }
+
+    monkeypatch.setattr(run_benchmark, "_run_subprocess_backend", _fake_subproc)
+    out_report = tmp_path / "bench_out.json"
+    rc = run_benchmark.main(
+        [
+            "--pymupdf-python",
+            str(fake_base_py),
+            "--docling-python",
+            str(fake_cand_py),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--scratch-dir",
+            str(tmp_path / "scratch"),
+            "--init-only-on-missing-dataset",
+            "--output-json",
+            str(out_report),
+        ]
+    )
+    assert rc == 0
+    report_data = json.loads(out_report.read_text(encoding="utf-8"))
+    assert seen_modes == [("pymupdf", "init-only"), ("docling", "init-only")]
+    assert report_data["ocr_prerequisites"]["status"] == "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
+    assert report_data["ocr_prerequisites"]["missing_languages"] == ["deu"]
+    assert report_data["baseline_pymupdf_tesseract"]["status"] == "INIT_MEASURED_CORPUS_NOT_RUN"
+    assert report_data["candidate_docling_cpu"]["quality_metrics"] is None
+    assert report_data["gate_decision"]["recommendation"] == "INCONCLUSIVE"
+    assert (
+        report_data["gate_decision"]["gates"]["ocr_prerequisites"]["status"]
+        == "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
+    )
+    assert_no_local_path_disclosure(report_data)

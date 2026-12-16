@@ -700,6 +700,8 @@ def evaluate_adoption_gates(
     candidate_runtime: dict[str, Any] | None,
     candidate_resources: dict[str, Any] | None,
     licensing_all_clear: bool | None,
+    ocr_prereq_ready: bool = True,
+    ocr_prereq_info: dict[str, Any] | None = None,
 ) -> GateEvaluationResult:
     """Evaluate all 8 quantitative, resource, and licensing gates without lowering criteria."""
     if not preflight_passed:
@@ -708,22 +710,42 @@ def evaluate_adoption_gates(
             gates={"preflight": {"passed": False, "status": "BLOCKED_RESOURCE_PREFLIGHT"}},
         )
 
+    blocker_gates: dict[str, dict[str, Any]] = {}
+    if not ocr_prereq_ready:
+        blocker_gates["ocr_prerequisites"] = {
+            "passed": False,
+            "status": (
+                ocr_prereq_info.get("status", "BLOCKED_OCR_LANGUAGE_PREREQUISITE")
+                if ocr_prereq_info
+                else "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
+            ),
+            "missing_languages": (
+                ocr_prereq_info.get("missing_languages", []) if ocr_prereq_info else []
+            ),
+            "issues": (
+                ocr_prereq_info.get("issues", ["OCR prerequisite not met."])
+                if ocr_prereq_info
+                else ["OCR prerequisite not met."]
+            ),
+        }
+
     if (
-        not dataset_ready
+        not ocr_prereq_ready
+        or not dataset_ready
         or baseline_quality is None
         or candidate_quality is None
         or candidate_runtime is None
         or candidate_resources is None
     ):
+        if not dataset_ready or baseline_quality is None or candidate_quality is None:
+            blocker_gates["dataset_and_runs"] = {
+                "passed": False,
+                "status": "NOT_RUN",
+                "reason": "Representative benchmark corpus or paired backend runs incomplete.",
+            }
         return GateEvaluationResult(
             recommendation="INCONCLUSIVE",
-            gates={
-                "dataset_and_runs": {
-                    "passed": False,
-                    "status": "NOT_RUN",
-                    "reason": "Representative benchmark corpus or paired backend runs incomplete.",
-                }
-            },
+            gates=blocker_gates,
         )
 
     base_ro = baseline_quality["reading_order"]["overall_pairwise_accuracy"]

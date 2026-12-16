@@ -116,7 +116,7 @@ def _build_adapter(backend: str, *, cpu_threads: int, artifacts_path: Path | Non
 
         return DoclingBenchmarkAdapter(
             cpu_threads=cpu_threads,
-            ocr_engine="auto",
+            ocr_engine="tesseract_cli",
             ocr_languages="deu+eng",
             artifacts_path=artifacts_path,
         )

@@ -19,6 +19,7 @@ from typing import Any
 PROJECT_BUDGET_BYTES = 10 * 1024**3
 MIN_FREE_DISK_AFTER_BYTES = 2 * 1024**3
 MIN_AVAILABLE_RAM_BYTES = 4 * 1024**3
+REQUIRED_OCR_LANGUAGES: tuple[str, ...] = ("deu", "eng")
 EXPECTED_DOCLING_MODEL_REPOS: tuple[str, ...] = (
     "docling-project/docling-layout-heron",
     "docling-project/docling-models",
@@ -77,19 +78,15 @@ class GpuSnapshot:
     used_vram_mb: int | None = None
     tool: str = "nvidia-smi"
 
-    def to_dict(self, *, include_paths: bool = False) -> dict[str, Any]:
-        """Serialize snapshot without disclosing local executable or tessdata paths by default."""
-        data: dict[str, Any] = {
-            "found": self.found,
-            "version": self.version,
-            "languages": list(self.languages),
-            "has_deu": self.has_deu,
-            "has_eng": self.has_eng,
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize GPU availability and VRAM capacity without local filesystem details."""
+        return {
+            "present": self.present,
+            "name": self.name,
+            "total_vram_mb": self.total_vram_mb,
+            "used_vram_mb": self.used_vram_mb,
+            "tool": self.tool,
         }
-        if include_paths:
-            data["executable"] = self.executable
-            data["tessdata_dir"] = self.tessdata_dir
-        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +102,7 @@ class TesseractInfo:
     has_eng: bool = False
 
     def to_dict(self, *, include_paths: bool = False) -> dict[str, Any]:
-        """Serialize snapshot without disclosing local executable or tessdata paths by default."""
+        """Serialize Tesseract snapshot without local executable or tessdata paths."""
         data: dict[str, Any] = {
             "found": self.found,
             "version": self.version,
@@ -557,6 +554,35 @@ def evaluate_docling_licensing(
         "overall_clear": packages_clear and model_weights_clear,
         "missing_expected_models": missing_repos,
         "reasons": reasons,
+    }
+
+
+def check_ocr_prerequisites(
+    tess_info: TesseractInfo,
+    *,
+    required_languages: Sequence[str] = REQUIRED_OCR_LANGUAGES,
+) -> dict[str, Any]:
+    """Validate identical Tesseract engine and required language availability without paths."""
+    installed = set(tess_info.languages)
+    missing = [lang for lang in required_languages if lang not in installed]
+    ready = bool(tess_info.found and not missing)
+    issues: list[str] = []
+    if not tess_info.found:
+        issues.append("Tesseract OCR binary was not found.")
+    elif missing:
+        issues.append(
+            f"Missing required Tesseract traineddata for language(s): {', '.join(missing)}."
+        )
+    return {
+        "ready": ready,
+        "status": "OCR_PREREQUISITE_READY" if ready else "BLOCKED_OCR_LANGUAGE_PREREQUISITE",
+        "required_engine": "tesseract_cli",
+        "required_languages": list(required_languages),
+        "installed_languages": list(tess_info.languages),
+        "missing_languages": missing,
+        "tesseract_found": tess_info.found,
+        "tesseract_version": tess_info.version,
+        "issues": issues,
     }
 
 
