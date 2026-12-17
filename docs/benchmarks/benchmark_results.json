@@ -94,13 +94,111 @@
     ]
   },
   "baseline_pymupdf_tesseract": {
-    "status": "NOT_RUN",
-    "runtime_and_resources": null,
+    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+    "runtime_and_resources": {
+      "backend": "pymupdf",
+      "mode": "init-only",
+      "disk_before": {
+        "total_bytes": 490388582400,
+        "used_bytes": 403403968512,
+        "free_bytes": 86984613888,
+        "total_gb": 456.71,
+        "used_gb": 375.699,
+        "free_gb": 81.011
+      },
+      "init_seconds": 0.1068,
+      "adapter_metadata": {
+        "backend": "pymupdf_tesseract",
+        "pymupdf_version": "2.2",
+        "tesseract": {
+          "found": true,
+          "version": "tesseract v5.4.0.20240606",
+          "languages": ["eng", "osd"],
+          "has_deu": false,
+          "has_eng": true
+        },
+        "requested_ocr_engine": "tesseract_cli",
+        "active_ocr_engine": "tesseract_cli",
+        "requested_ocr_languages": "deu+eng",
+        "active_ocr_languages": null,
+        "ocr_prerequisites": {
+          "ready": false,
+          "status": "BLOCKED_OCR_LANGUAGE_PREREQUISITE",
+          "required_engine": "tesseract_cli",
+          "required_languages": ["deu", "eng"],
+          "installed_languages": ["eng", "osd"],
+          "missing_languages": ["deu"],
+          "tesseract_found": true,
+          "tesseract_version": "tesseract v5.4.0.20240606",
+          "issues": ["Missing required Tesseract traineddata for language(s): deu."]
+        },
+        "ocr_dpi": 300
+      },
+      "resources": {
+        "peak_rss_bytes": 53743616,
+        "peak_rss_mb": 51.25,
+        "min_system_avail_ram_bytes": 2933612544,
+        "min_system_avail_ram_gb": 2.732,
+        "peak_scratch_bytes": 0,
+        "peak_vram_used_mb": 0,
+        "cache_size_bytes": 530085553,
+        "disk_after_free_bytes": 86984581120,
+        "disk_after_free_gb": 81.011
+      }
+    },
     "quality_metrics": null
   },
   "candidate_docling_cpu": {
-    "status": "NOT_RUN",
-    "runtime_and_resources": null,
+    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+    "runtime_and_resources": {
+      "backend": "docling",
+      "mode": "init-only",
+      "disk_before": {
+        "total_bytes": 490388582400,
+        "used_bytes": 403404001280,
+        "free_bytes": 86984581120,
+        "total_gb": 456.71,
+        "used_gb": 375.699,
+        "free_gb": 81.011
+      },
+      "init_seconds": 19.0846,
+      "adapter_metadata": {
+        "backend": "docling_cpu",
+        "docling_version": "2.159.1",
+        "device": "cpu",
+        "cpu_threads": 4,
+        "do_ocr": true,
+        "do_table_structure": true,
+        "do_layout_analysis": true,
+        "vlm_enabled": false,
+        "requested_ocr_engine": "tesseract_cli",
+        "active_ocr_engine": "tesseract_cli",
+        "requested_ocr_languages": "deu+eng",
+        "active_ocr_languages": null,
+        "ocr_prerequisites": {
+          "ready": false,
+          "status": "BLOCKED_OCR_LANGUAGE_PREREQUISITE",
+          "required_engine": "tesseract_cli",
+          "required_languages": ["deu", "eng"],
+          "installed_languages": ["eng", "osd"],
+          "missing_languages": ["deu"],
+          "tesseract_found": true,
+          "tesseract_version": "tesseract v5.4.0.20240606",
+          "issues": ["Missing required Tesseract traineddata for language(s): deu."]
+        }
+      },
+      "resources": {
+        "peak_rss_bytes": 1085644800,
+        "peak_rss_mb": 1035.35,
+        "min_system_avail_ram_bytes": 2150838272,
+        "min_system_avail_ram_gb": 2.003,
+        "peak_scratch_bytes": 0,
+        "peak_vram_used_mb": 0,
+        "cache_size_bytes": 530085553,
+        "disk_after_free_bytes": 86973841408,
+        "disk_after_free_gb": 81.001
+      }
+    },
     "quality_metrics": null
   },
   "licensing": {

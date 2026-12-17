@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -134,6 +135,125 @@ def _load_extractions(directory: Path) -> list[DocumentExtractionResult]:
     return results
 
 
+def _valid_init_measurement(payload: object, *, backend: str) -> dict[str, Any] | None:
+    """Return backend-owned initialization evidence only for a valid init-only worker run."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("backend") != backend or payload.get("mode") != "init-only":
+        return None
+
+    def is_finite_non_negative_number(value: object) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        if value < 0:
+            return False
+        try:
+            converted = float(value)
+        except (OverflowError, ValueError):
+            return False
+        return math.isfinite(converted)
+
+    def is_finite_non_negative_int(value: object) -> bool:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return False
+        try:
+            converted = float(value)
+        except (OverflowError, ValueError):
+            return False
+        return math.isfinite(converted)
+
+    init_seconds = payload.get("init_seconds")
+    if not is_finite_non_negative_number(init_seconds):
+        return None
+
+    resources = payload.get("resources")
+    if not isinstance(resources, dict) or not resources:
+        return None
+
+    required_fields = (
+        "peak_rss_bytes",
+        "peak_rss_mb",
+        "min_system_avail_ram_bytes",
+        "min_system_avail_ram_gb",
+        "peak_scratch_bytes",
+        "peak_vram_used_mb",
+        "cache_size_bytes",
+        "disk_after_free_bytes",
+        "disk_after_free_gb",
+    )
+    if any(field not in resources for field in required_fields):
+        return None
+
+    integer_fields = (
+        "peak_rss_bytes",
+        "min_system_avail_ram_bytes",
+        "peak_scratch_bytes",
+        "cache_size_bytes",
+        "disk_after_free_bytes",
+    )
+    for field in integer_fields:
+        value = resources[field]
+        if not is_finite_non_negative_int(value):
+            return None
+
+    finite_number_fields = (
+        "peak_rss_mb",
+        "min_system_avail_ram_gb",
+        "disk_after_free_gb",
+    )
+    for field in finite_number_fields:
+        value = resources[field]
+        if not is_finite_non_negative_number(value):
+            return None
+
+    nullable_integer_fields = ("peak_vram_used_mb",)
+    for field in nullable_integer_fields:
+        value = resources[field]
+        if value is not None and not is_finite_non_negative_int(value):
+            return None
+
+    return payload
+
+
+def _resolve_init_measurement(
+    *,
+    new_payload: object,
+    existing_payload: object,
+    backend: str,
+) -> dict[str, Any] | None:
+    """Prefer a valid new init-only run, otherwise preserve valid existing evidence."""
+    new_valid = _valid_init_measurement(new_payload, backend=backend)
+    if new_valid is not None:
+        return new_valid
+    return _valid_init_measurement(existing_payload, backend=backend)
+
+
+def _load_existing_init_evidence(
+    output_json: Path,
+    *,
+    report_key: str,
+    backend: str,
+) -> dict[str, Any] | None:
+    """Preserve prior init-only evidence when a refresh did not rerun initialization."""
+    if not output_json.is_file():
+        return None
+    try:
+        existing = json.loads(output_json.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(existing, dict):
+        return None
+    backend_report = existing.get(report_key)
+    if not isinstance(backend_report, dict):
+        return None
+    if backend_report.get("status") != "INIT_MEASURED_CORPUS_NOT_RUN":
+        return None
+    runtime = backend_report.get("runtime_and_resources")
+    if runtime is None:
+        return None
+    return _valid_init_measurement(runtime, backend=backend)
+
+
 def _summarize_licenses(packages: list[dict[str, str]]) -> dict[str, Any]:
     flagged = [p for p in packages if p["review_status"] != "PERMISSIVE"]
     return {
@@ -258,6 +378,17 @@ def main(argv: list[str] | None = None) -> int:
     baseline_quality: dict[str, Any] | None = None
     candidate_quality: dict[str, Any] | None = None
 
+    existing_baseline_run = _load_existing_init_evidence(
+        args.output_json,
+        report_key="baseline_pymupdf_tesseract",
+        backend="pymupdf",
+    )
+    existing_candidate_run = _load_existing_init_evidence(
+        args.output_json,
+        report_key="candidate_docling_cpu",
+        backend="docling",
+    )
+
     if preflight.passed:
         if dataset_report_dict["ready"] and annotations_obj is not None and ocr_prereq["ready"]:
             local_tmp_runs = args.scratch_dir / "runs"
@@ -301,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.init_only_on_missing_dataset:
             local_tmp_runs = args.scratch_dir / "init_only"
             if args.pymupdf_python.is_file():
-                baseline_run = _run_subprocess_backend(
+                new_baseline_run = _run_subprocess_backend(
                     python_exe=args.pymupdf_python,
                     backend="pymupdf",
                     mode="init-only",
@@ -310,8 +441,13 @@ def main(argv: list[str] | None = None) -> int:
                     scratch_dir=args.scratch_dir / "pymupdf",
                     cpu_threads=args.cpu_threads,
                 )
+                baseline_run = _resolve_init_measurement(
+                    new_payload=new_baseline_run,
+                    existing_payload=existing_baseline_run,
+                    backend="pymupdf",
+                )
             if args.docling_python.is_file():
-                candidate_run = _run_subprocess_backend(
+                new_candidate_run = _run_subprocess_backend(
                     python_exe=args.docling_python,
                     backend="docling",
                     mode="init-only",
@@ -320,6 +456,16 @@ def main(argv: list[str] | None = None) -> int:
                     scratch_dir=args.scratch_dir / "docling",
                     cpu_threads=args.cpu_threads,
                 )
+                candidate_run = _resolve_init_measurement(
+                    new_payload=new_candidate_run,
+                    existing_payload=existing_candidate_run,
+                    backend="docling",
+                )
+
+    if baseline_run is None:
+        baseline_run = existing_baseline_run
+    if candidate_run is None:
+        candidate_run = existing_candidate_run
 
     cand_resources_for_gate: dict[str, Any] | None = None
     if candidate_run is not None:

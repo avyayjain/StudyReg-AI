@@ -45,6 +45,22 @@ from scripts.benchmarks.pdf_extraction.metrics import (
 pytestmark = pytest.mark.unit
 
 
+def _valid_init_resources(**overrides: object) -> dict[str, object]:
+    resources: dict[str, object] = {
+        "peak_rss_bytes": 53_743_616,
+        "peak_rss_mb": 51.25,
+        "min_system_avail_ram_bytes": 2_933_612_544,
+        "min_system_avail_ram_gb": 2.732,
+        "peak_scratch_bytes": 0,
+        "peak_vram_used_mb": 0,
+        "cache_size_bytes": 530_085_553,
+        "disk_after_free_bytes": 86_984_581_120,
+        "disk_after_free_gb": 81.011,
+    }
+    resources.update(overrides)
+    return resources
+
+
 def _make_quality_summary(
     *,
     reading_order: float = 0.90,
@@ -607,6 +623,254 @@ def test_no_local_path_disclosure_in_sanitized_outputs_and_committed_reports() -
         encoding="utf-8"
     )
     assert_no_local_path_disclosure(md_text)
+
+
+def test_preflight_refresh_preserves_and_replaces_backend_init_evidence(tmp_path: Path) -> None:
+    """A refresh preserves init-only evidence only until a valid new init run replaces it."""
+    from scripts.benchmarks.pdf_extraction import run_benchmark
+
+    old_pymupdf = {
+        "backend": "pymupdf",
+        "mode": "init-only",
+        "init_seconds": 0.1068,
+        "resources": _valid_init_resources(
+            peak_rss_bytes=53743616,
+            peak_rss_mb=51.25,
+        ),
+    }
+    old_docling = {
+        "backend": "docling",
+        "mode": "init-only",
+        "init_seconds": 19.0846,
+        "resources": _valid_init_resources(
+            peak_rss_bytes=1085644800,
+            peak_rss_mb=1035.35,
+            min_system_avail_ram_bytes=2150838272,
+            min_system_avail_ram_gb=2.003,
+        ),
+    }
+    report_path = tmp_path / "benchmark_results.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "baseline_pymupdf_tesseract": {
+                    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+                    "runtime_and_resources": old_pymupdf,
+                    "quality_metrics": None,
+                },
+                "candidate_docling_cpu": {
+                    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+                    "runtime_and_resources": old_docling,
+                    "quality_metrics": None,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    preserved_pymupdf = run_benchmark._load_existing_init_evidence(
+        report_path,
+        report_key="baseline_pymupdf_tesseract",
+        backend="pymupdf",
+    )
+    preserved_docling = run_benchmark._load_existing_init_evidence(
+        report_path,
+        report_key="candidate_docling_cpu",
+        backend="docling",
+    )
+    assert preserved_pymupdf == old_pymupdf
+    assert preserved_docling == old_docling
+
+    new_pymupdf = {
+        "backend": "pymupdf",
+        "mode": "init-only",
+        "init_seconds": 0.2501,
+        "resources": _valid_init_resources(peak_rss_bytes=60000000),
+    }
+    assert run_benchmark._valid_init_measurement(new_pymupdf, backend="pymupdf") == new_pymupdf
+    assert (
+        run_benchmark._valid_init_measurement(
+            {"backend": "docling", "mode": "init-only", "init_seconds": 1.0, "resources": {}},
+            backend="pymupdf",
+        )
+        is None
+    )
+
+    invalid_payloads = (
+        {**new_pymupdf, "init_seconds": -0.1},
+        {**new_pymupdf, "init_seconds": 10**400},
+        {**new_pymupdf, "init_seconds": float("nan")},
+        {**new_pymupdf, "init_seconds": float("inf")},
+        {**new_pymupdf, "init_seconds": float("-inf")},
+        {**new_pymupdf, "init_seconds": True},
+        {**new_pymupdf, "resources": {}},
+        {**new_pymupdf, "resources": {"peak_rss_bytes": 0}},
+        {**new_pymupdf, "resources": _valid_init_resources(peak_rss_bytes=-1)},
+        {**new_pymupdf, "resources": _valid_init_resources(peak_rss_mb=float("nan"))},
+        {**new_pymupdf, "resources": _valid_init_resources(peak_rss_mb=10**400)},
+        {**new_pymupdf, "resources": _valid_init_resources(min_system_avail_ram_gb=10**400)},
+        {**new_pymupdf, "resources": _valid_init_resources(peak_scratch_bytes=True)},
+        {**new_pymupdf, "resources": _valid_init_resources(cache_size_bytes=-1)},
+        {**new_pymupdf, "resources": _valid_init_resources(disk_after_free_bytes="unknown")},
+        {**new_pymupdf, "resources": _valid_init_resources(min_system_avail_ram_bytes=None)},
+    )
+    for invalid_payload in invalid_payloads:
+        assert run_benchmark._valid_init_measurement(invalid_payload, backend="pymupdf") is None
+
+    fallback = run_benchmark._resolve_init_measurement(
+        new_payload={
+            **new_pymupdf,
+            "init_seconds": -1.0,
+        },
+        existing_payload=old_pymupdf,
+        backend="pymupdf",
+    )
+    assert fallback == old_pymupdf
+
+    replacement = run_benchmark._resolve_init_measurement(
+        new_payload=new_pymupdf,
+        existing_payload=old_pymupdf,
+        backend="pymupdf",
+    )
+    assert replacement == new_pymupdf
+
+    no_measurement = run_benchmark._resolve_init_measurement(
+        new_payload={**new_pymupdf, "init_seconds": 10**400},
+        existing_payload={**old_pymupdf, "init_seconds": float("inf")},
+        backend="pymupdf",
+    )
+    assert no_measurement is None
+    assert (
+        run_benchmark._valid_init_measurement(
+            {"backend": "pymupdf", "mode": "benchmark", "init_seconds": 0.2, "resources": {}},
+            backend="pymupdf",
+        )
+        is None
+    )
+    assert (
+        run_benchmark._valid_init_measurement(
+            {"backend": "pymupdf", "mode": "init-only", "init_seconds": None, "resources": {}},
+            backend="pymupdf",
+        )
+        is None
+    )
+
+
+def test_unrun_backend_receives_no_fabricated_runtime_or_quality(tmp_path: Path) -> None:
+    """An existing report with NOT_RUN backend blocks cannot become initialization evidence."""
+    from scripts.benchmarks.pdf_extraction import run_benchmark
+
+    report_path = tmp_path / "benchmark_results.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "baseline_pymupdf_tesseract": {
+                    "status": "NOT_RUN",
+                    "runtime_and_resources": None,
+                    "quality_metrics": None,
+                },
+                "candidate_docling_cpu": {
+                    "status": "NOT_RUN",
+                    "runtime_and_resources": None,
+                    "quality_metrics": None,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        run_benchmark._load_existing_init_evidence(
+            report_path,
+            report_key="baseline_pymupdf_tesseract",
+            backend="pymupdf",
+        )
+        is None
+    )
+    assert (
+        run_benchmark._load_existing_init_evidence(
+            report_path,
+            report_key="candidate_docling_cpu",
+            backend="docling",
+        )
+        is None
+    )
+
+
+def test_invalid_existing_and_cross_backend_evidence_is_rejected(tmp_path: Path) -> None:
+    """Malformed or wrong-backend historical evidence is never preserved."""
+    from scripts.benchmarks.pdf_extraction import run_benchmark
+
+    report_path = tmp_path / "benchmark_results.json"
+    report_path.write_text(
+        json.dumps(
+            {
+                "baseline_pymupdf_tesseract": {
+                    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+                    "runtime_and_resources": {
+                        "backend": "docling",
+                        "mode": "init-only",
+                        "init_seconds": 19.0846,
+                        "resources": _valid_init_resources(),
+                    },
+                    "quality_metrics": None,
+                },
+                "candidate_docling_cpu": {
+                    "status": "INIT_MEASURED_CORPUS_NOT_RUN",
+                    "runtime_and_resources": {
+                        "backend": "docling",
+                        "mode": "init-only",
+                        "init_seconds": -1.0,
+                        "resources": _valid_init_resources(),
+                    },
+                    "quality_metrics": None,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        run_benchmark._load_existing_init_evidence(
+            report_path,
+            report_key="baseline_pymupdf_tesseract",
+            backend="pymupdf",
+        )
+        is None
+    )
+    assert (
+        run_benchmark._load_existing_init_evidence(
+            report_path,
+            report_key="candidate_docling_cpu",
+            backend="docling",
+        )
+        is None
+    )
+
+
+def test_restored_initialization_report_values(tmp_path: Path) -> None:
+    """Committed initialization-only JSON retains exact backend-specific values."""
+    repo_root = Path(__file__).resolve().parents[2]
+    results_json = json.loads(
+        (repo_root / "docs" / "benchmarks" / "benchmark_results.json").read_text(encoding="utf-8")
+    )
+    pymupdf = results_json["baseline_pymupdf_tesseract"]
+    docling = results_json["candidate_docling_cpu"]
+    assert pymupdf["status"] == "INIT_MEASURED_CORPUS_NOT_RUN"
+    assert pymupdf["quality_metrics"] is None
+    assert pymupdf["runtime_and_resources"]["init_seconds"] == 0.1068
+    assert pymupdf["runtime_and_resources"]["resources"]["peak_rss_bytes"] == 53743616
+    assert pymupdf["runtime_and_resources"]["resources"]["min_system_avail_ram_bytes"] == 2933612544
+    assert pymupdf["runtime_and_resources"]["resources"]["peak_scratch_bytes"] == 0
+    assert pymupdf["runtime_and_resources"]["resources"]["peak_vram_used_mb"] == 0
+    assert pymupdf["runtime_and_resources"]["resources"]["cache_size_bytes"] == 530085553
+    assert docling["status"] == "INIT_MEASURED_CORPUS_NOT_RUN"
+    assert docling["quality_metrics"] is None
+    assert docling["runtime_and_resources"]["init_seconds"] == 19.0846
+    assert docling["runtime_and_resources"]["resources"]["peak_rss_bytes"] == 1085644800
+    assert docling["runtime_and_resources"]["resources"]["min_system_avail_ram_bytes"] == 2150838272
+    assert docling["runtime_and_resources"]["resources"]["peak_scratch_bytes"] == 0
+    assert docling["runtime_and_resources"]["resources"]["peak_vram_used_mb"] == 0
+    assert docling["runtime_and_resources"]["resources"]["cache_size_bytes"] == 530085553
+    assert results_json["gate_decision"]["recommendation"] == "INCONCLUSIVE"
 
 
 def test_independent_page_count_mismatch_and_annotation_integrity(tmp_path: Path) -> None:
@@ -1563,10 +1827,15 @@ def test_ocr_comparability_and_deu_eng_prerequisites_blocking_and_init_diagnosti
             "mode": mode,
             "init_seconds": 1.2,
             "resources": {
+                "peak_rss_bytes": 60_000_000,
+                "peak_rss_mb": 57.22,
                 "min_system_avail_ram_bytes": 8 * 1024**3,
+                "min_system_avail_ram_gb": 8.0,
                 "cache_size_bytes": 0,
                 "peak_scratch_bytes": 0,
+                "peak_vram_used_mb": 0,
                 "disk_after_free_bytes": 50 * 1024**3,
+                "disk_after_free_gb": 50.0,
             },
         }
 
@@ -1593,6 +1862,11 @@ def test_ocr_comparability_and_deu_eng_prerequisites_blocking_and_init_diagnosti
     assert report_data["ocr_prerequisites"]["status"] == "BLOCKED_OCR_LANGUAGE_PREREQUISITE"
     assert report_data["ocr_prerequisites"]["missing_languages"] == ["deu"]
     assert report_data["baseline_pymupdf_tesseract"]["status"] == "INIT_MEASURED_CORPUS_NOT_RUN"
+    assert report_data["baseline_pymupdf_tesseract"]["runtime_and_resources"] is not None
+    assert report_data["baseline_pymupdf_tesseract"]["runtime_and_resources"]["mode"] == "init-only"
+    assert report_data["candidate_docling_cpu"]["status"] == "INIT_MEASURED_CORPUS_NOT_RUN"
+    assert report_data["candidate_docling_cpu"]["runtime_and_resources"] is not None
+    assert report_data["candidate_docling_cpu"]["runtime_and_resources"]["mode"] == "init-only"
     assert report_data["candidate_docling_cpu"]["quality_metrics"] is None
     assert report_data["gate_decision"]["recommendation"] == "INCONCLUSIVE"
     assert (
