@@ -213,6 +213,8 @@ class Settings(BaseSettings):
         gt=0.0,
         le=MAX_PROVIDER_TIMEOUT_SECONDS,
     )
+    EMBEDDING_BATCH_SIZE: int = Field(default=32, ge=1, le=32)
+    EMBEDDING_DEVICE: Literal["cpu", "cuda", "auto"] = "cpu"
 
     LLM_PROVIDER: Literal["mock", "eu_api", "local"] = "local"
     LLM_MODEL: str = Field(default="local-cpu-placeholder", min_length=1)
@@ -244,6 +246,10 @@ class Settings(BaseSettings):
     WORKER_MAX_CONTENTION_BACKOFF_SECONDS: float = Field(default=30.0, gt=0.0, le=3600.0)
     RECONCILIATION_GRACE_SECONDS: int = Field(default=3600, ge=1, le=604800)
     RECONCILIATION_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
+
+    # --- Derived Content Chunking ---------------------------------------------
+    CHUNK_TARGET_TOKENS: int = Field(default=650, ge=50, le=2000)
+    CHUNK_OVERLAP_TOKENS: int = Field(default=80, ge=0, le=500)
 
     # --- Authentication & Worker Identity -------------------------------------
     AUTH_PROVIDER: Literal["oidc", "dev"] = "oidc"

@@ -21,6 +21,7 @@ from studyreg.providers import (
     LLMGenerationRequest,
     LLMGenerationResponse,
     LLMMessage,
+    LocalEmbeddingProvider,
     MockEmbeddingProvider,
     MockLLMClient,
     ProviderConfigurationError,
@@ -232,7 +233,11 @@ def test_factories_require_explicit_supported_providers_with_no_silent_fallback(
     assert llm1 is not llm2
     assert llm1.model_id == "mock-llm"
 
-    for unimplemented in ("local", "eu_api"):
+    local_cfg = _make_settings(EMBEDDING_PROVIDER="local")
+    local_emb = create_embedding_provider(local_cfg)
+    assert isinstance(local_emb, LocalEmbeddingProvider)
+
+    for unimplemented in ("eu_api",):
         emb_cfg = _make_settings(EMBEDDING_PROVIDER=unimplemented)
         with pytest.raises(ProviderConfigurationError, match="no silent fallback"):
             create_embedding_provider(emb_cfg)
@@ -260,6 +265,7 @@ def test_provider_exceptions_scrub_secrets_headers_urls_and_paths() -> None:
     assert "C:\\Users" not in msg
     assert "<redacted-credential>" in msg
     assert "<redacted-path>" in msg
+
 
 @pytest.mark.parametrize(
     "parameter",

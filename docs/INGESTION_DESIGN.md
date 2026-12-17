@@ -469,7 +469,29 @@ The existing ORM `ExtractionMethod` values are `native_text`, `ocr`, `mixed` and
 
 No migration is introduced. The existing `structured_data` validator is sufficient to accept the existing JSONB envelope but any future 1E-C mapper must populate it explicitly. Missing/failed page lists and stable block/figure/bbox metadata are extraction outcome data, not duplicated or speculative database tables.
 
-### 8.5 Phase 1E-A licensing gate
+## 9. Phase 1E-C Mock-Driven Ingestion Pipeline
+
+### 9.1 Implemented scope
+
+The Phase 1E-C implementation adds deterministic reconstruction and chunking behind the existing parser contract:
+
+- `src/studyreg/ingestion/reconstruction.py` converts normalized blocks and tables into stable section, paragraph and table records without rewriting source text.
+- `src/studyreg/ingestion/chunking.py` creates ordered, bounded retrieval chunks and exact paragraph/table `ChunkElement` provenance.
+- `src/studyreg/repositories/derived_content.py` inserts reconstructed sections, paragraphs, tables, chunks, chunk elements and 384-dimensional embeddings in the caller-owned SQLAlchemy transaction.
+- `MockDocumentProcessor` executes extraction, reconstruction, chunking, mock embedding and preview promotion under the existing `DocumentProcessor`/`SingleJobExecutor` lifecycle.
+- `Transaction C` persists the reconstructed corpus for initial/re-ingestion flows and leaves preview repair text/vector data untouched.
+
+### 9.2 Explicit blockers
+
+No production PDF parser adapter is integrated: PyMuPDF/Docling are neither installed nor licensing-approved. No real embedding model runtime or weights are available locally. `LocalEmbeddingProvider` is implemented as a lazy CPU-first, no-download adapter and fails explicitly with typed provider errors when the runtime or model is unavailable.
+
+The mock-driven pipeline is the executable acceptance path. It does not claim production PDF extraction or real E5 embedding generation.
+
+### 9.3 Persistence gaps
+
+The existing schema stores tables and paragraphs but has no dedicated block-bbox, confidence or figure metadata columns. Figure regions remain extraction/intermediate data until a later persistence mapper is approved. `unknown` extraction method has no direct `DocumentPage.extraction_method` mapping. No migration or speculative field is added in this phase.
+
+### 9.5 Phase 1E-A licensing gate
 
 The Phase 1E-A benchmark retained the PyMuPDF baseline provisionally: approximately 123 seconds median runtime, 4.18% mean WER and 100% page coverage. Docling was slower and less accurate on the corpus; table quality was unacceptable for both. The benchmark license scan identified PyMuPDF as AGPL-3.0/commercial dual licensed and did not clear all related packages.
 

@@ -17,6 +17,8 @@ from sqlalchemy.exc import OperationalError
 
 from studyreg.config import Settings
 from studyreg.db import create_db_engine, create_session_factory, db_session
+from studyreg.ingestion.chunking import chunk_reconstructed_document
+from studyreg.ingestion.reconstruction import reconstruct_document
 from studyreg.models import (
     Chunk,
     ChunkElement,
@@ -40,6 +42,11 @@ from studyreg.models import (
     UploadIntent,
     UploadIntentStatus,
 )
+from studyreg.providers.document_parser import (
+    ExtractionConfiguration,
+    MockDocumentParserProvider,
+)
+from studyreg.repositories.derived_content import DerivedContentRepository
 from studyreg.storage import LocalDocumentStorage, build_minimal_valid_png_bytes
 from studyreg.storage.schemas import DEFAULT_MAX_UPLOAD_BYTES
 from studyreg.worker import (
@@ -550,6 +557,136 @@ def test_flow_a_initial_ingestion_success_and_failure(tmp_path: Path) -> None:
             assert storage.permanent_file_exists(doc_fail.storage_key)
     finally:
         _cleanup_records(session_factory, reg_ids=reg_ids, ver_ids=ver_ids, doc_ids=doc_ids)
+        engine.dispose()
+
+
+def test_phase1e_c_mock_derived_content_persists_with_provenance(tmp_path: Path) -> None:
+    """Mock extraction/chunking/embedding persists atomic same-document derived records."""
+    cfg, _storage = _make_settings_and_storage(tmp_path)
+    _check_postgres_reachable(cfg)
+    engine = create_db_engine(cfg)
+    session_factory = create_session_factory(engine)
+    reg_ids: list[uuid.UUID] = []
+    ver_ids: list[uuid.UUID] = []
+    doc_ids: list[uuid.UUID] = []
+
+    source_bytes = b"%PDF-1.7\nphase1e-c integration"
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    try:
+        with session_factory() as session:
+            institution = Institution(name=f"Phase1E-C-{uuid.uuid4().hex[:8]}")
+            session.add(institution)
+            session.flush()
+            regulation = Regulation(
+                institution_id=institution.id,
+                title="Phase 1E-C Mock Regulation",
+                applicability_scope="institution_wide",
+                visibility="public",
+            )
+            session.add(regulation)
+            session.flush()
+            reg_ids.append(regulation.id)
+            version = RegulationVersion(
+                regulation_id=regulation.id,
+                version_label="2026",
+                valid_from=date(2026, 1, 1),
+                is_current=True,
+            )
+            session.add(version)
+            session.flush()
+            ver_ids.append(version.id)
+            document = SourceDocument(
+                regulation_version_id=version.id,
+                language="de",
+                document_type="original",
+                original_filename="phase1e-c.pdf",
+                storage_key=f"phase1e-c/{uuid.uuid4().hex}.pdf",
+                sha256_checksum=source_sha,
+                page_count=3,
+                processing_status="completed",
+            )
+            session.add(document)
+            session.flush()
+            doc_ids.append(document.id)
+            for page_number in range(1, 4):
+                session.add(
+                    DocumentPage(
+                        source_document_id=document.id,
+                        page_number=page_number,
+                        extraction_method="native_text",
+                        extracted_text=f"Seite {page_number}",
+                    )
+                )
+            session.commit()
+
+        mock_pdf = tmp_path / "phase1e-c.pdf"
+        mock_pdf.write_bytes(source_bytes)
+        parser = MockDocumentParserProvider(page_count=3)
+        extraction = parser.extract(
+            mock_pdf,
+            ExtractionConfiguration(
+                source_document_id=str(document.id),
+                source_document_version_id=str(version.id),
+                source_page_count_hint=3,
+            ),
+        )
+        reconstructed = reconstruct_document(extraction)
+        chunking = chunk_reconstructed_document(
+            reconstructed,
+            source_document_id=str(document.id),
+            target_words=650,
+            overlap_words=80,
+        )
+        vectors = [[1.0 / 384.0 for _ in range(384)] for _ in chunking.chunks]
+
+        with db_session(session_factory) as session:
+            repo = DerivedContentRepository()
+            repo.insert(
+                session,
+                source_document_id=document.id,
+                reconstructed=reconstructed,
+                chunks=chunking,
+                embedding_vectors=vectors,
+                embedding_model_name="intfloat/multilingual-e5-small",
+            )
+            session.flush()
+
+            sections = session.scalars(
+                select(Section).where(Section.source_document_id == document.id)
+            ).all()
+            paragraphs = session.scalars(
+                select(Paragraph).where(Paragraph.source_document_id == document.id)
+            ).all()
+            tables = session.scalars(
+                select(Table).where(Table.source_document_id == document.id)
+            ).all()
+            chunks = session.scalars(
+                select(Chunk).where(Chunk.source_document_id == document.id)
+            ).all()
+            elements = session.scalars(
+                select(ChunkElement).where(ChunkElement.source_document_id == document.id)
+            ).all()
+            embeddings = session.scalars(
+                select(ChunkEmbedding).where(
+                    ChunkEmbedding.chunk_id.in_([chunk.id for chunk in chunks])
+                )
+            ).all()
+            session.commit()
+
+        assert sections
+        assert paragraphs
+        assert tables
+        assert chunks
+        assert elements
+        assert len(embeddings) == len(chunks)
+        assert all(len(item.embedding) == 384 for item in embeddings)
+    finally:
+        _cleanup_records(
+            session_factory,
+            reg_ids=reg_ids,
+            ver_ids=ver_ids,
+            doc_ids=doc_ids,
+        )
         engine.dispose()
 
 

@@ -84,6 +84,14 @@ flowchart LR
 
 **Dependencies:** Requires Phase 1D (`StudyProgram` applicability + visibility SQL scopes) + Phase 1E benchmark gates.
 
+### Phase 1E-B/C implementation status
+
+- **Phase 1E-B implemented:** normalized parser contracts, deterministic mock parser, extraction outcomes and provenance validation.
+- **Phase 1E-C mock-driven ingestion implemented:** deterministic section/paragraph/table reconstruction, structure-aware chunking, derived-content repositories, mock embeddings, and Transaction C persistence hooks are implemented and covered by unit/PostgreSQL tests.
+- **Production parser adapter blocked:** PyMuPDF/Docling dependencies are not installed and licensing approval is unresolved.
+- **Real multilingual E5 adapter blocked:** `sentence-transformers`/model weights are unavailable locally; the local adapter fails explicitly without downloading and the mock provider remains test-only.
+- **Hybrid retrieval and Q&A remain deferred:** RRF, reranking, semantic cache and question answering are not part of this implementation.
+
 1. **Docling Feasibility Gate & `DocumentParserProvider`:**
    - Reproducibly benchmark Docling vs. **PyMuPDF (`fitz`) + Tesseract (`deu+eng`)** fallback (peak RAM inside 16 GB, disk footprint inside 10 GB, 80-page runtime `<= 180s`, *Studienverlaufsplan* table accuracy).
    - Implement `DocumentParserProvider`, section/table/chunk builders, derived-content repositories (`DocumentPage`..`ChunkEmbedding`), and CPU-first `LocalE5EmbeddingProvider` (`intfloat/multilingual-e5-small`) + concrete `LLMClient` adapters (`local` / `eu_api`).

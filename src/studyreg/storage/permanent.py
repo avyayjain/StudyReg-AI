@@ -96,6 +96,19 @@ class PermanentDocumentStore:
         assert_regular_file_not_symlink(target)
         return True
 
+    def resolve_path(self, storage_key: str) -> Path:
+        """Resolve a permanent PDF path inside DOCUMENT_STORAGE_DIR without modifying it."""
+        validated_key = validate_relative_storage_key(storage_key)
+        target = safe_resolve_under_root(
+            self._doc_dir,
+            validated_key,
+            root_label="DOCUMENT_STORAGE_DIR",
+        )
+        if not os.path.lexists(target):
+            raise StorageIOError("Permanent source PDF does not exist.")
+        assert_regular_file_not_symlink(target)
+        return target
+
     def verify(self, storage_key: str, *, expected_sha256: str) -> PermanentVerificationResult:
         """Verify an existing permanent document's SHA-256 without modifying disk state."""
         normalized_expected = _safe_checksum(expected_sha256)

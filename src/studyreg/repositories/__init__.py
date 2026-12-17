@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from studyreg.repositories.derived_content import DerivedContentRepository
 from studyreg.repositories.exceptions import (
     ConstraintViolationError,
     DuplicateRecordError,
@@ -25,6 +26,7 @@ from studyreg.repositories.user_program_membership import UserProgramMembershipR
 __all__ = [
     "ConstraintViolationError",
     "DuplicateRecordError",
+    "DerivedContentRepository",
     "ForeignKeyViolationError",
     "IngestionEventRepository",
     "IngestionJobRepository",

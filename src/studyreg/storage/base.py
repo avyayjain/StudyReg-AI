@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from studyreg.storage.locking import DryRunLockStatus, SentinelFileLock
@@ -109,6 +110,9 @@ class DocumentStorage(Protocol):
 
     def permanent_file_exists(self, storage_key: str) -> bool:
         """Check whether a regular permanent file exists for `storage_key`."""
+
+    def resolve_permanent_file_path(self, storage_key: str) -> Path:
+        """Resolve an immutable source PDF path for read-only processing."""
 
     def acquire_job_lock(self, job_id: uuid.UUID) -> SentinelFileLock:
         """Acquire exclusive non-blocking `TEMP_STORAGE_DIR/jobs/{job_id}.lock`."""

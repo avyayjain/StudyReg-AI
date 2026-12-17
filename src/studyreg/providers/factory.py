@@ -15,7 +15,11 @@ from studyreg.config.settings import (
     MAX_PROVIDER_TIMEOUT_SECONDS,
     SCHEMA_EMBEDDING_DIMENSIONS,
 )
-from studyreg.providers.embeddings import EmbeddingProvider, MockEmbeddingProvider
+from studyreg.providers.embeddings import (
+    EmbeddingProvider,
+    LocalEmbeddingProvider,
+    MockEmbeddingProvider,
+)
 from studyreg.providers.exceptions import ProviderConfigurationError
 from studyreg.providers.llm import LLMClient, MockLLMClient
 
@@ -107,7 +111,16 @@ def create_embedding_provider(settings: Settings | None = None) -> EmbeddingProv
             dimensions=dimensions,
         )
 
-    if provider in {"local", "eu_api"}:
+    if provider == "local":
+        return LocalEmbeddingProvider(
+            model_id=model_id,
+            model_revision=cfg.EMBEDDING_MODEL_REVISION,
+            dimensions=dimensions,
+            device=cfg.EMBEDDING_DEVICE,
+            batch_size=cfg.EMBEDDING_BATCH_SIZE,
+        )
+
+    if provider == "eu_api":
         raise ProviderConfigurationError(
             f"Embedding provider '{provider}' is not implemented in Phase 0; "
             "no silent fallback to mock is permitted.",

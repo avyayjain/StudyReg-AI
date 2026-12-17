@@ -20,6 +20,7 @@ from studyreg.worker.preconditions import validate_job_document_preconditions
 from studyreg.worker.processor import (
     DerivedPageRecord,
     DocumentProcessor,
+    MockDocumentProcessor,
     NoOpPlaceholderProcessor,
     ProcessorExecutionResult,
     StagedPageSpec,
@@ -46,6 +47,7 @@ __all__ = [
     "JobOutcomeStatus",
     "LeaseHeartbeatController",
     "MaxRetryAttemptsReachedError",
+    "MockDocumentProcessor",
     "NoOpPlaceholderProcessor",
     "PERMANENT_INGESTION_ERROR_CODES",
     "ProcessorExecutionError",

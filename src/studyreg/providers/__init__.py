@@ -27,6 +27,7 @@ from studyreg.providers.document_parser import (
 from studyreg.providers.embeddings import (
     BaseEmbeddingProvider,
     EmbeddingProvider,
+    LocalEmbeddingProvider,
     MockEmbeddingProvider,
 )
 from studyreg.providers.exceptions import (
@@ -68,6 +69,7 @@ __all__ = [
     "DocumentParserProvider",
     "INTERNAL_ONLY_PROVIDERS",
     "LLMClient",
+    "LocalEmbeddingProvider",
     "LLMGenerationRequest",
     "LLMGenerationResponse",
     "LLMMessage",

@@ -23,10 +23,12 @@ from studyreg.models import (
     IngestionJobType,
     Paragraph,
     ProcessingStatus,
+    RegulationVersion,
     Section,
     Table,
 )
 from studyreg.models.validators import sanitize_error_message
+from studyreg.repositories.derived_content import DerivedContentRepository
 from studyreg.repositories.ingestion_job import IngestionJobRepository
 from studyreg.repositories.source_document import SourceDocumentRepository
 from studyreg.services.exceptions import (
@@ -37,6 +39,7 @@ from studyreg.services.exceptions import (
 )
 from studyreg.services.ingestion_audit import IngestionEventAuditService
 from studyreg.services.lease_service import IngestionJobLeaseService
+from studyreg.services.program_admin import ProgramAdminService
 from studyreg.storage.exceptions import StorageError
 from studyreg.storage.local import LocalDocumentStorage
 from studyreg.storage.locking import SentinelFileLock
@@ -86,6 +89,8 @@ class SingleJobExecutor:
         doc_repo: SourceDocumentRepository | None = None,
         lease_service: IngestionJobLeaseService | None = None,
         audit_service: IngestionEventAuditService | None = None,
+        derived_content_repo: DerivedContentRepository | None = None,
+        fingerprint_service: ProgramAdminService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._storage = storage
@@ -97,6 +102,8 @@ class SingleJobExecutor:
         self._doc_repo = doc_repo or SourceDocumentRepository()
         self._lease_service = lease_service or IngestionJobLeaseService(job_repo=self._job_repo)
         self._audit_service = audit_service or IngestionEventAuditService()
+        self._derived_content_repo = derived_content_repo or DerivedContentRepository()
+        self._fingerprint_service = fingerprint_service or ProgramAdminService()
 
     def execute_job(
         self,
@@ -583,6 +590,11 @@ class SingleJobExecutor:
                         result=result,
                         checksum_by_page=checksum_by_page,
                     )
+                    self._insert_derived_content(
+                        session,
+                        source_document_id=doc.id,
+                        result=result,
+                    )
                     updated_doc = self._doc_repo.update_committed_state(
                         session,
                         doc.id,
@@ -602,6 +614,11 @@ class SingleJobExecutor:
                         job_id=context.job_id,
                         result=result,
                         checksum_by_page=checksum_by_page,
+                    )
+                    self._insert_derived_content(
+                        session,
+                        source_document_id=doc.id,
+                        result=result,
                     )
                     updated_doc = self._doc_repo.update_committed_state(
                         session,
@@ -645,6 +662,21 @@ class SingleJobExecutor:
                         "SourceDocument state failed conditional update during Transaction C.",
                         error_code="INVALID_JOB_DOCUMENT_STATE",
                     )
+
+                if context.job_type in (
+                    IngestionJobType.INITIAL_INGESTION,
+                    IngestionJobType.REINGESTION,
+                ):
+                    regulation_version = session.get(
+                        RegulationVersion,
+                        doc.regulation_version_id,
+                        populate_existing=True,
+                    )
+                    if regulation_version is not None:
+                        self._fingerprint_service.sync_fingerprints_for_regulation(
+                            session,
+                            regulation_version.regulation_id,
+                        )
 
                 event_type = (
                     IngestionEventType.PREVIEW_REPAIR
@@ -793,6 +825,36 @@ class SingleJobExecutor:
                 page_number=page.page_number,
                 sha256=checksum_by_page[page.page_number],
             )
+
+    def _insert_derived_content(
+        self,
+        session: Session,
+        *,
+        source_document_id: uuid.UUID,
+        result: ProcessorExecutionResult,
+    ) -> None:
+        if result.reconstructed is None or result.chunking is None:
+            return
+        if len(result.embedding_vectors) != len(result.chunking.chunks):
+            raise ProcessorExecutionError(
+                "Embedding count must match chunk count before Transaction C.",
+                error_code="EMBEDDING_VALIDATION_FAILED",
+                retryable=False,
+            )
+        if not result.embedding_model_name:
+            raise ProcessorExecutionError(
+                "Embedding model name is required before Transaction C.",
+                error_code="EMBEDDING_VALIDATION_FAILED",
+                retryable=False,
+            )
+        self._derived_content_repo.insert(
+            session,
+            source_document_id=source_document_id,
+            reconstructed=result.reconstructed,
+            chunks=result.chunking,
+            embedding_vectors=result.embedding_vectors,
+            embedding_model_name=result.embedding_model_name,
+        )
 
     def _purge_derived_content(
         self,

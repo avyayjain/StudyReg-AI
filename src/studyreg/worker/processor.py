@@ -6,7 +6,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from studyreg.ingestion.chunking import ChunkingResult, chunk_reconstructed_document
+from studyreg.ingestion.reconstruction import ReconstructedDocument, reconstruct_document
 from studyreg.models.enums import ExtractionMethod, IngestionJobType, ProcessingStatus
+from studyreg.providers.document_parser import (
+    ExtractionConfiguration,
+    MockDocumentParserProvider,
+)
+from studyreg.providers.embeddings.mock import MockEmbeddingProvider
+from studyreg.services.document_extraction import DocumentExtractionService
 from studyreg.storage.local import LocalDocumentStorage
 from studyreg.storage.png import build_minimal_valid_png_bytes
 from studyreg.worker.context import JobExecutionContext
@@ -40,6 +48,10 @@ class ProcessorExecutionResult:
     page_count: int
     promoted_pages: tuple[StagedPageSpec, ...]
     page_records: tuple[DerivedPageRecord, ...] = ()
+    reconstructed: ReconstructedDocument | None = None
+    chunking: ChunkingResult | None = None
+    embedding_vectors: tuple[tuple[float, ...], ...] = ()
+    embedding_model_name: str | None = None
     warning_count: int = 0
     metadata: Mapping[str, Any] | None = None
 
@@ -165,4 +177,174 @@ class NoOpPlaceholderProcessor:
             page_records=tuple(records),
             warning_count=0,
             metadata={"processor": "placeholder_c3", "job_type": context.job_type.value},
+        )
+
+
+class MockDocumentProcessor:
+    """Offline end-to-end processor using parser and embedding mocks, never a real engine."""
+
+    def __init__(
+        self,
+        *,
+        page_count: int = 3,
+        target_words: int = 650,
+        overlap_words: int = 80,
+        dimensions: int = 384,
+    ) -> None:
+        if isinstance(page_count, bool) or page_count < 1:
+            raise ValueError("page_count must be positive.")
+        self._page_count = page_count
+        self._target_words = target_words
+        self._overlap_words = overlap_words
+        self._embedding = MockEmbeddingProvider(dimensions=dimensions)
+
+    def process(
+        self,
+        context: JobExecutionContext,
+        *,
+        storage: LocalDocumentStorage,
+    ) -> ProcessorExecutionResult:
+        context.check_active_or_raise()
+        verification = storage.verify_permanent_file(
+            context.source_storage_key,
+            expected_sha256=context.source_sha256,
+        )
+        if not verification.exists:
+            raise ProcessorExecutionError(
+                "Permanent source PDF does not exist before processing.",
+                error_code="SOURCE_PDF_MISSING",
+                retryable=False,
+            )
+        if not verification.checksum_matches:
+            raise ProcessorExecutionError(
+                "Permanent source PDF SHA-256 verification failed.",
+                error_code="SOURCE_PDF_CHECKSUM_MISMATCH",
+                retryable=False,
+            )
+
+        source_path = storage.resolve_permanent_file_path(context.source_storage_key)
+        page_count = context.expected_page_count or self._page_count
+        if isinstance(page_count, bool) or page_count < 1:
+            page_count = self._page_count
+
+        config = ExtractionConfiguration(
+            source_document_id=str(context.source_document_id),
+            source_document_version_id=None,
+            source_page_count_hint=page_count,
+        )
+        outcome = DocumentExtractionService(
+            MockDocumentParserProvider(page_count=page_count)
+        ).extract(
+            source_path=source_path,
+            source_document_id=str(context.source_document_id),
+            source_document_version_id=None,
+            expected_sha256=context.source_sha256,
+            source_page_count=page_count,
+            extraction_configuration=config,
+        )
+        extraction = outcome.extraction
+        if outcome.status.value == "failed":
+            raise ProcessorExecutionError(
+                "Mock document extraction failed completely.",
+                error_code="EXTRACTION_FAILED",
+                retryable=True,
+            )
+        reconstructed = reconstruct_document(extraction)
+        chunking = chunk_reconstructed_document(
+            reconstructed,
+            source_document_id=str(context.source_document_id),
+            target_words=self._target_words,
+            overlap_words=self._overlap_words,
+        )
+
+        embedding_vectors: tuple[tuple[float, ...], ...] = ()
+        if chunking.chunks:
+            batch = self._embedding.embed_documents([chunk.content for chunk in chunking.chunks])
+            embedding_vectors = tuple(tuple(vector) for vector in batch.vectors)
+
+        promoted: list[StagedPageSpec] = []
+        records: list[DerivedPageRecord] = []
+        placeholder_png = build_minimal_valid_png_bytes()
+        for page_number in range(1, page_count + 1):
+            context.check_active_or_raise()
+            staged = storage.stage_page_preview(
+                context.job_id,
+                page_number,
+                placeholder_png,
+                job_lock=context.job_lock,
+                require_png_header=True,
+            )
+            generation = storage.promote_staged_page_preview(
+                source_document_id=context.source_document_id,
+                job_id=context.job_id,
+                page_number=page_number,
+                expected_sha256=staged.sha256,
+                job_lock=context.job_lock,
+            )
+            promoted.append(
+                StagedPageSpec(
+                    page_number=page_number,
+                    sha256=generation.sha256,
+                    size_bytes=generation.size_bytes,
+                )
+            )
+            if context.job_type != IngestionJobType.PREVIEW_REPAIR:
+                extracted_page = next(
+                    (page for page in extraction.pages if page.page_number == page_number),
+                    None,
+                )
+                page_text = (
+                    "\n".join(
+                        block.text
+                        for block in sorted(
+                            extracted_page.content_blocks,
+                            key=lambda item: item.reading_order_index,
+                        )
+                    )
+                    if extracted_page is not None
+                    else None
+                )
+                records.append(
+                    DerivedPageRecord(
+                        page_number=page_number,
+                        extraction_method=ExtractionMethod.NATIVE_TEXT,
+                        extracted_text=page_text,
+                        extraction_metadata={
+                            "parser_provider": extraction.parser_provider_name,
+                            "parser_version": extraction.parser_provider_version,
+                            "page_status": (
+                                extracted_page.status.value
+                                if extracted_page is not None
+                                else "failed"
+                            ),
+                            "preview_generation": str(context.job_id),
+                            "preview_storage_key": generation.storage_key,
+                            "preview_sha256": generation.sha256,
+                        },
+                    )
+                )
+
+        status = (
+            ProcessingStatus.PARTIAL
+            if outcome.status.value == "partial"
+            else ProcessingStatus.COMPLETED
+        )
+        return ProcessorExecutionResult(
+            target_status=status,
+            page_count=page_count,
+            promoted_pages=tuple(promoted),
+            page_records=tuple(records),
+            warning_count=len(extraction.warnings),
+            metadata={
+                "processor": "mock_document_c3",
+                "job_type": context.job_type.value,
+                "parser_provider": extraction.parser_provider_name,
+                "parser_version": extraction.parser_provider_version,
+                "embedding_provider": self._embedding.provider_id,
+                "embedding_model": self._embedding.model_id,
+            },
+            reconstructed=reconstructed,
+            chunking=chunking,
+            embedding_vectors=embedding_vectors,
+            embedding_model_name=self._embedding.model_id,
         )

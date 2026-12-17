@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from studyreg.config import Settings
 from studyreg.providers import (
+    LocalEmbeddingProvider,
     MockEmbeddingProvider,
     MockLLMClient,
     ProviderConfigurationError,
@@ -146,7 +147,10 @@ def test_unsupported_provider_selection_fails_explicitly(bad_provider: str) -> N
 
 def test_no_silent_fallback_and_production_rejects_mock_providers() -> None:
     """Unimplemented real providers fail explicitly and production forbids mock providers."""
-    for unimplemented in ("local", "eu_api"):
+    local_cfg = _make_settings(EMBEDDING_PROVIDER="local", EMBEDDING_DIMENSIONS=384)
+    assert isinstance(create_embedding_provider(local_cfg), LocalEmbeddingProvider)
+
+    for unimplemented in ("eu_api",):
         emb_cfg = _make_settings(EMBEDDING_PROVIDER=unimplemented, EMBEDDING_DIMENSIONS=384)
         with pytest.raises(ProviderConfigurationError, match="no silent fallback") as emb_exc:
             create_embedding_provider(emb_cfg)

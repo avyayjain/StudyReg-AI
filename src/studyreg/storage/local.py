@@ -158,6 +158,10 @@ class LocalDocumentStorage:
         """Return True iff `storage_key` exists as a regular file in permanent storage."""
         return self._permanent.exists(storage_key)
 
+    def resolve_permanent_file_path(self, storage_key: str) -> Path:
+        """Resolve an existing immutable source PDF path for read-only processor use."""
+        return self._permanent.resolve_path(storage_key)
+
     def acquire_job_lock(self, job_id: uuid.UUID) -> SentinelFileLock:
         """Acquire exclusive non-blocking `TEMP_STORAGE_DIR/jobs/{job_id}.lock`."""
         return acquire_job_sentinel_lock(self._temp_storage_dir, job_id)
