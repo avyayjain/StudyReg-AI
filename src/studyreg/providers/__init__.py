@@ -7,6 +7,16 @@ from studyreg.providers.boundary import (
     OutboundLLMRequest,
     prepare_outbound_llm_request,
 )
+from studyreg.providers.document_parser import (
+    BoundingBox,
+    ContentBlock,
+    DocumentExtractionResult,
+    DocumentParserProvider,
+    ExtractedPage,
+    ExtractedTable,
+    ExtractionConfiguration,
+    MockDocumentParserProvider,
+)
 from studyreg.providers.embeddings import (
     BaseEmbeddingProvider,
     EmbeddingProvider,
@@ -34,10 +44,14 @@ from studyreg.providers.schemas import (
 
 __all__ = [
     "BaseEmbeddingProvider",
+    "BoundingBox",
+    "ContentBlock",
     "EmbeddingBatchResult",
     "EmbeddingProvider",
     "EmbeddingQueryResult",
     "EmbeddingValidationError",
+    "DocumentExtractionResult",
+    "DocumentParserProvider",
     "INTERNAL_ONLY_PROVIDERS",
     "LLMClient",
     "LLMGenerationRequest",
@@ -45,7 +59,11 @@ __all__ = [
     "LLMMessage",
     "MockEmbeddingProvider",
     "MockLLMClient",
+    "MockDocumentParserProvider",
     "OutboundLLMRequest",
+    "ExtractedPage",
+    "ExtractedTable",
+    "ExtractionConfiguration",
     "ProviderConfigurationError",
     "ProviderError",
     "ProviderExecutionError",

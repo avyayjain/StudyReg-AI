@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from studyreg.services.document_extraction import (
+    DocumentExtractionOutcome,
+    DocumentExtractionService,
+)
 from studyreg.services.document_registration import DocumentRegistrationService, TransactionAResult
 from studyreg.services.exceptions import (
     AmbiguousRegistrationError,
@@ -79,6 +83,8 @@ __all__ = [
     "CorpusFingerprintSyncResult",
     "DEFAULT_UPLOAD_LEASE_DURATION",
     "DocumentRegistrationService",
+    "DocumentExtractionOutcome",
+    "DocumentExtractionService",
     "DuplicateApplicabilityError",
     "DuplicateMembershipError",
     "DuplicateProgramCodeError",

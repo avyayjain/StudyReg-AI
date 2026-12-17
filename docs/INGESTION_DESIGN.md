@@ -424,3 +424,48 @@ Because no retry columns/settings exist yet on `Settings` or `IngestionJob`, the
 2. **Stage 2C-C2 (Completed):** `DocumentStorage` / `LocalDocumentStorage` job scratch, preview generations, per-job `SentinelFileLock`, keyset candidate query, DB-clock lease helpers, and worker `Settings`.
 3. **Stage 2C-C3 (Completed):** `RetryAllocationService`, `ReconciliationService` (`dry_run=True|False`) + `scripts/reconcile_storage.py`, `LeaseHeartbeatController`, `SingleJobExecutor` (Flows A/B/C + Tx B/C/F + reverse-FK replacement purge + ambiguous commit check), `IngestionWorker` keyset runner + contention backoff, and `NoOpPlaceholderProcessor` verified via unit + live PostgreSQL tests.
 4. **Next — Phase 1D–1E (Multi-Program / RBAC Foundation + Extractors & Retrieval):** Land `StudyProgram` / `ProgramRegulationApplicability` / RBAC & `security_audit_logs` migration (Phase 1D) and `corpus_fingerprint` invalidation hooks in Transaction C, run the **Docling Feasibility Gate** benchmark on representative German/English SPO PDFs, implement `DocumentParserProvider` (`PyMuPDFTesseractParser` + optional `DoclingParserAdapter`), derived-content repositories (`Section` through `ChunkEmbedding`), CPU-first `intfloat/multilingual-e5-small` batch embeddings, and program-aware retrieval (`src/studyreg/retrieval/`) keeping valid `'degraded'` documents searchable.
+
+---
+
+## 8. Phase 1E-B Parser Contract (Implemented)
+
+### 8.1 Provider and extraction boundary
+
+`src/studyreg/providers/document_parser/` defines the engine-independent `DocumentParserProvider` port. A provider receives only a PDF `Path` and immutable `ExtractionConfiguration`, computes/returns normalized Pydantic v2 data, and has no SQLAlchemy session or transaction access. It must not modify or delete the source PDF.
+
+`DocumentExtractionService` in `src/studyreg/services/document_extraction.py` is the only orchestration boundary for this stage. It verifies the source file and SHA-256 before and after the injected provider call, validates source identity/version/page count and the normalized result, and returns a frozen typed outcome. It does not commit or roll back database transactions and is not integrated into `IngestionWorker` in this phase.
+
+The explicit factory may construct only named implemented providers. The mock is test-only, is forbidden in `production`, and is never used as a fallback.
+
+### 8.2 Normalized output and provenance
+
+`DocumentExtractionResult` carries source identity and checksum, provider name/version, extraction config, source and extracted page counts, processing status, missing/failed page lists, warnings/errors, and ordered pages. Each `ExtractedPage` carries 1-based page number, point dimensions, rotation, status, content blocks, tables and figures.
+
+Content block types are heading, paragraph, list item, caption, footnote, table reference, figure reference and unknown. Every block has a document-unique stable ID, reading-order index, 1-based page number, extraction method, optional confidence and optional parent section context.
+
+All bounding boxes use `pdf_points_top_left`: coordinates are PDF points (`72` points per inch), `(0, 0)` is the top-left of the original page, x increases right and y increases down. Page width/height use the same declared coordinate system. Rotation is reported explicitly; providers must not silently normalize or mix top-left PDF points with another coordinate system.
+
+Tables retain table ID, page, bounding box, row/column dimensions, 0-based cells and row/column spans, header rows/cell flags, optional caption and Markdown derived representation. Markdown is not authoritative. Figures retain region metadata and optional caption; no image understanding or diagram interpretation is claimed.
+
+### 8.3 Partial success and failures
+
+Missing pages are derived and reported as the original source page numbers absent from `pages`. An absent failed page may be represented by `missing_page_numbers`; if a failed page entry is present, `failed_page_numbers` identifies it. Completed extraction requires every source page and no failed/missing page. Partial/degraded extraction requires explicit missing or failed pages. Failed extraction has zero successful extracted pages and reports all source pages missing.
+
+Validation rejects duplicate pages/IDs, invalid page references, duplicate reading-order indexes, non-finite or out-of-page boxes, invalid table dimensions/cells/spans, checksum or source identity mismatch, and invalid status/coverage combinations. Provider exceptions are typed and propagate; no catch-and-mock fallback exists.
+
+### 8.4 ORM mapping and genuine gaps
+
+- `SourceDocument`: source identity, checksum, source page count and document processing status.
+- `DocumentPage`: per-page text and extraction method; page dimensions, rotation, parser provenance and warnings fit its existing `extraction_metadata` JSONB.
+- `Section`: heading hierarchy, section path and display order.
+- `Paragraph`: verbatim block text and reading order via `display_order`; block IDs, bboxes, confidence and extraction method fit JSONB at later persistence stage, but no dedicated column exists. This is intermediate provenance, not a reason for a migration in 1E-B.
+- `DocumentTable`: page/section/caption, `structured_data` for authoritative cells/spans/headers and `markdown_text`; table bboxes/parser warnings fit `extraction_metadata`.
+- `Chunk` and `ChunkElement`: later-only; map chunk page ranges and paragraph/table provenance. Extraction and chunking remain separate phases.
+
+No migration is introduced. The existing `structured_data` validator is sufficient to accept the existing JSONB envelope but any future 1E-C mapper must populate it explicitly. Missing/failed page lists and stable block/figure/bbox metadata are extraction outcome data, not duplicated or speculative database tables.
+
+### 8.5 Phase 1E-A licensing gate
+
+The Phase 1E-A benchmark retained the PyMuPDF baseline provisionally: approximately 123 seconds median runtime, 4.18% mean WER and 100% page coverage. Docling was slower and less accurate on the corpus; table quality was unacceptable for both. The benchmark license scan identified PyMuPDF as AGPL-3.0/commercial dual licensed and did not clear all related packages.
+
+This is a provisional parser choice only. PyMuPDF, Docling, pymupdf4llm and OCR/table engines are not production dependencies in this phase, and no vendor adapter or licensing clearance is claimed.
