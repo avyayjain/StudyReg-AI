@@ -16,6 +16,7 @@ from studyreg.providers.document_parser.schemas import (
     DocumentExtractionResult,
     ExtractionConfiguration,
     ExtractionDocumentStatus,
+    ExtractionOutcome,
     validate_document_extraction_result,
 )
 
@@ -26,6 +27,7 @@ class DocumentExtractionOutcome:
     missing_page_numbers: tuple[int, ...]
     failed_page_numbers: tuple[int, ...]
     status: ExtractionDocumentStatus
+    outcome: ExtractionOutcome
 
 
 class DocumentExtractionService:
@@ -107,4 +109,5 @@ class DocumentExtractionService:
             missing_page_numbers=validated.missing_page_numbers,
             failed_page_numbers=validated.failed_page_numbers,
             status=validated.processing_status,
+            outcome=validated.extraction_outcome or ExtractionOutcome.FAILED,
         )

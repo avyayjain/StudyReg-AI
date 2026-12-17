@@ -12,10 +12,16 @@ from pydantic import ValidationError
 from studyreg.providers.document_parser import (
     BoundingBox,
     ContentBlockType,
+    DiagnosticCode,
     DocumentParserProvider,
+    ExtractedDocument,
+    ExtractedElement,
+    ExtractedTableCell,
     ExtractionConfiguration,
+    ExtractionDiagnostic,
     ExtractionDocumentStatus,
     ExtractionIssue,
+    ExtractionOutcome,
     InvalidExtractionResultError,
     MockDocumentParserProvider,
     PageExtractionStatus,
@@ -27,6 +33,8 @@ from studyreg.providers.document_parser.exceptions import (
     DocumentParserExecutionError,
     SourceChecksumMismatchError,
     SourceDocumentMismatchError,
+    UnsupportedFileError,
+    UnsupportedPDFError,
 )
 from studyreg.providers.document_parser.schemas import validate_document_extraction_result
 from studyreg.services.document_extraction import DocumentExtractionService
@@ -77,6 +85,26 @@ def test_protocol_conformance_and_explicit_factory() -> None:
         create_document_parser_provider(" ", app_environment="test")
     with pytest.raises(DocumentParserConfigurationError, match="explicit test"):
         create_document_parser_provider("mock", app_environment="unknown")
+
+
+def test_backward_compatible_aliases_metadata_and_serialization(tmp_path: Path) -> None:
+    _, _, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+
+    assert ExtractedDocument is type(result)
+    assert ExtractedElement is not None
+    assert ExtractedTableCell is not None
+
+    assert result.extraction_outcome == ExtractionOutcome.SUCCESS
+    assert result.extraction_metadata is not None
+    assert result.extraction_metadata.pdf is not None
+    assert result.extraction_metadata.pdf.page_count == 3
+    assert result.extraction_metadata.ocr is not None
+    assert result.extraction_metadata.ocr.used is False
+    assert result.extraction_metadata.parser is not None
+
+    serialized = result.model_dump()
+    restored = ExtractedDocument.model_validate(serialized)
+    assert restored == result
 
 
 def test_mock_is_deterministic_digital_text_german_english(tmp_path: Path) -> None:
@@ -168,6 +196,7 @@ def test_service_preserves_checksum_identity_and_no_pdf_modification(tmp_path: P
         extraction_configuration=_config(page_hint=3),
     )
     assert outcome.status == ExtractionDocumentStatus.COMPLETED
+    assert outcome.outcome == ExtractionOutcome.SUCCESS
     assert outcome.extraction.source_sha256 == checksum
     assert path.read_bytes() == before
 
@@ -381,6 +410,7 @@ def test_failed_and_mixed_terminal_page_semantics(tmp_path: Path) -> None:
     failed_page = result.model_copy(
         update={
             "processing_status": ExtractionDocumentStatus.PARTIAL,
+            "extraction_outcome": ExtractionOutcome.PARTIAL,
             "failed_page_numbers": (2,),
             "extracted_page_count": 2,
             "pages": (
@@ -402,6 +432,7 @@ def test_failed_and_mixed_terminal_page_semantics(tmp_path: Path) -> None:
     all_failed = result.model_copy(
         update={
             "processing_status": ExtractionDocumentStatus.FAILED,
+            "extraction_outcome": ExtractionOutcome.FAILED,
             "extracted_page_count": 0,
             "missing_page_numbers": (),
             "failed_page_numbers": (1, 2, 3),
@@ -417,6 +448,7 @@ def test_failed_and_mixed_terminal_page_semantics(tmp_path: Path) -> None:
     all_absent = result.model_copy(
         update={
             "processing_status": ExtractionDocumentStatus.FAILED,
+            "extraction_outcome": ExtractionOutcome.FAILED,
             "extracted_page_count": 0,
             "missing_page_numbers": (1, 2, 3),
             "failed_page_numbers": (),
@@ -432,6 +464,7 @@ def test_failed_and_mixed_terminal_page_semantics(tmp_path: Path) -> None:
     mixed = result.model_copy(
         update={
             "processing_status": ExtractionDocumentStatus.FAILED,
+            "extraction_outcome": ExtractionOutcome.FAILED,
             "extracted_page_count": 0,
             "missing_page_numbers": (2, 3),
             "failed_page_numbers": (1,),
@@ -471,7 +504,10 @@ def test_invalid_counts_hint_warnings_and_page_order(tmp_path: Path) -> None:
         )
 
     bad_warning = result.model_copy(
-        update={"warnings": (ExtractionIssue(code="BAD_PAGE", message="Bad page", page_number=99),)}
+        update={
+            "warnings": (ExtractionIssue(code="BAD_PAGE", message="Bad page", page_number=99),),
+            "extraction_outcome": ExtractionOutcome.SUCCESS_WITH_WARNINGS,
+        }
     )
     with pytest.raises(InvalidExtractionResultError, match="outside"):
         validate_document_extraction_result(
@@ -527,3 +563,83 @@ def test_reading_order_references_resolve_same_page(tmp_path: Path) -> None:
             expected_sha256=checksum,
             expected_source_page_count=3,
         )
+
+
+def test_typed_diagnostics_sanitization_and_out_of_range(tmp_path: Path) -> None:
+    _, checksum, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+
+    diagnostic = ExtractionDiagnostic(
+        code=DiagnosticCode.PARSER_TIMEOUT,
+        message=r"Timed out at C:\Users\admin\secret.pdf",
+    )
+    assert "<redacted-path>" in diagnostic.message
+
+    diagnosed = result.model_copy(
+        update={
+            "warnings": (),
+            "diagnostics": (diagnostic,),
+            "extraction_outcome": ExtractionOutcome.SUCCESS_WITH_WARNINGS,
+        }
+    )
+    validate_document_extraction_result(
+        diagnosed,
+        expected_sha256=checksum,
+        expected_source_page_count=3,
+    )
+
+    bad_diagnostic = diagnostic.model_copy(update={"page_number": 99})
+    bad_result = result.model_copy(
+        update={
+            "diagnostics": (bad_diagnostic,),
+            "extraction_outcome": ExtractionOutcome.SUCCESS_WITH_WARNINGS,
+        }
+    )
+    with pytest.raises(InvalidExtractionResultError, match="diagnostic"):
+        validate_document_extraction_result(
+            bad_result,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+
+def test_general_unsupported_file_and_pdf_specific_exception_inheritance() -> None:
+    unsupported_pdf = UnsupportedPDFError(
+        "The PDF parser does not support this PDF.",
+        provider="mock",
+        error_code="UNSUPPORTED_PDF",
+    )
+    unsupported_non_pdf = UnsupportedFileError(
+        "Only PDF source files are supported.",
+        provider="mock",
+        error_code="UNSUPPORTED_FILE",
+    )
+
+    assert isinstance(unsupported_pdf, UnsupportedFileError)
+    assert isinstance(unsupported_pdf, UnsupportedPDFError)
+    assert isinstance(unsupported_non_pdf, UnsupportedFileError)
+    assert not isinstance(unsupported_non_pdf, UnsupportedPDFError)
+
+    try:
+        raise unsupported_pdf
+    except UnsupportedPDFError:
+        caught_pdf_specific = True
+    else:
+        caught_pdf_specific = False
+
+    try:
+        raise unsupported_pdf
+    except UnsupportedFileError:
+        caught_general = True
+    else:
+        caught_general = False
+
+    try:
+        raise unsupported_non_pdf
+    except UnsupportedPDFError:
+        caught_non_pdf_as_pdf = True
+    except UnsupportedFileError:
+        caught_non_pdf_as_pdf = False
+
+    assert caught_pdf_specific
+    assert caught_general
+    assert not caught_non_pdf_as_pdf

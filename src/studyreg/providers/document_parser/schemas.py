@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from studyreg.models.validators import sanitize_error_message
+
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -28,7 +30,26 @@ class PageExtractionStatus(StrEnum):
     FAILED = "failed"
 
 
+class ExtractionOutcome(StrEnum):
+    SUCCESS = "success"
+    SUCCESS_WITH_WARNINGS = "success_with_warnings"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class DiagnosticCode(StrEnum):
+    UNSUPPORTED_FILE = "unsupported_file"
+    CORRUPTED_PDF = "corrupted_pdf"
+    PASSWORD_PROTECTED_PDF = "password_protected_pdf"
+    EMPTY_DOCUMENT = "empty_document"
+    PARTIAL_EXTRACTION = "partial_extraction"
+    PARSER_UNAVAILABLE = "parser_unavailable"
+    PARSER_TIMEOUT = "parser_timeout"
+    EXTRACTION_FAILURE = "extraction_failure"
+
+
 class ContentBlockType(StrEnum):
+    TITLE = "title"
     HEADING = "heading"
     PARAGRAPH = "paragraph"
     LIST_ITEM = "list_item"
@@ -36,6 +57,8 @@ class ContentBlockType(StrEnum):
     FOOTNOTE = "footnote"
     TABLE_REFERENCE = "table_reference"
     FIGURE_REFERENCE = "figure_reference"
+    HEADER = "header"
+    FOOTER = "footer"
     UNKNOWN = "unknown"
 
 
@@ -59,6 +82,38 @@ class ExtractionIssue(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     page_number: int | None = Field(default=None, ge=1)
 
+    @field_validator("code")
+    @classmethod
+    def normalized_code(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Diagnostic code must not be empty.")
+        return normalized
+
+    @field_validator("message")
+    @classmethod
+    def sanitized_message(cls, value: str) -> str:
+        sanitized = sanitize_error_message(value, max_length=1000)
+        if sanitized is None or not sanitized.strip():
+            raise ValueError("Diagnostic message must not be empty.")
+        return sanitized
+
+
+class ExtractionDiagnostic(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: DiagnosticCode
+    message: str = Field(min_length=1, max_length=1000)
+    page_number: int | None = Field(default=None, ge=1)
+
+    @field_validator("message")
+    @classmethod
+    def sanitized_message(cls, value: str) -> str:
+        sanitized = sanitize_error_message(value, max_length=1000)
+        if sanitized is None or not sanitized.strip():
+            raise ValueError("Diagnostic message must not be empty.")
+        return sanitized
+
 
 class ExtractionConfiguration(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -69,6 +124,64 @@ class ExtractionConfiguration(BaseModel):
     ocr_mode: Literal["never", "auto", "always"] = "auto"
     coordinate_system: CoordinateSystem = CoordinateSystem.PDF_POINTS_TOP_LEFT
     source_page_count_hint: int | None = Field(default=None, ge=1)
+
+
+class PDFExtractionMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    page_count: int | None = Field(default=None, ge=1)
+    encrypted: bool | None = None
+    title: str | None = Field(default=None, max_length=500)
+
+    @field_validator("title")
+    @classmethod
+    def sanitized_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        sanitized = sanitize_error_message(value, max_length=500)
+        return sanitized
+
+
+class OCRExtractionMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    used: bool
+    engine_name: str | None = Field(default=None, max_length=128)
+    engine_version: str | None = Field(default=None, max_length=128)
+    languages: tuple[Literal["de", "en"], ...] = ()
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("engine_name", "engine_version")
+    @classmethod
+    def sanitized_engine_metadata(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        sanitized = sanitize_error_message(value, max_length=128)
+        return sanitized
+
+
+class ParserExtractionMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    version: str = Field(min_length=1, max_length=128)
+    capabilities: ParserCapabilities | None = None
+
+    @field_validator("name", "version")
+    @classmethod
+    def sanitized_parser_metadata(cls, value: str) -> str:
+        sanitized = sanitize_error_message(value, max_length=128)
+        if sanitized is None or not sanitized.strip():
+            raise ValueError("Parser metadata must not be empty.")
+        return sanitized
+
+
+class ExtractionMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pdf: PDFExtractionMetadata | None = None
+    ocr: OCRExtractionMetadata | None = None
+    parser: ParserExtractionMetadata | None = None
 
 
 class BoundingBox(BaseModel):
@@ -168,6 +281,9 @@ class ExtractedPage(BaseModel):
     height_points: float = Field(gt=0)
     rotation_degrees: int = 0
     status: PageExtractionStatus
+    ocr_used: bool | None = None
+    ocr_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    ocr_languages: tuple[Literal["de", "en"], ...] = ()
     content_blocks: tuple[ContentBlock, ...] = ()
     tables: tuple[ExtractedTable, ...] = ()
     figures: tuple[ExtractedFigure, ...] = ()
@@ -197,6 +313,9 @@ class DocumentExtractionResult(BaseModel):
     parser_provider_name: str = Field(min_length=1, max_length=128)
     parser_provider_version: str = Field(min_length=1, max_length=128)
     extraction_configuration: ExtractionConfiguration
+    extraction_metadata: ExtractionMetadata | None = None
+    extraction_outcome: ExtractionOutcome | None = None
+    diagnostics: tuple[ExtractionDiagnostic, ...] = ()
     source_page_count: int = Field(ge=1)
     extracted_page_count: int = Field(ge=0)
     processing_status: ExtractionDocumentStatus
@@ -214,6 +333,27 @@ class DocumentExtractionResult(BaseModel):
             raise ValueError("source_sha256 must be exactly 64 lowercase hexadecimal characters.")
         return normalized
 
+    @model_validator(mode="after")
+    def derive_outcome(self) -> DocumentExtractionResult:
+        if self.extraction_outcome is not None:
+            return self
+        if self.processing_status == ExtractionDocumentStatus.FAILED:
+            object.__setattr__(self, "extraction_outcome", ExtractionOutcome.FAILED)
+        elif self.processing_status in (
+            ExtractionDocumentStatus.PARTIAL,
+            ExtractionDocumentStatus.DEGRADED,
+        ):
+            object.__setattr__(self, "extraction_outcome", ExtractionOutcome.PARTIAL)
+        elif self.warnings or self.diagnostics:
+            object.__setattr__(
+                self,
+                "extraction_outcome",
+                ExtractionOutcome.SUCCESS_WITH_WARNINGS,
+            )
+        else:
+            object.__setattr__(self, "extraction_outcome", ExtractionOutcome.SUCCESS)
+        return self
+
 
 class ParserCapabilities(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -224,6 +364,13 @@ class ParserCapabilities(BaseModel):
     reading_order: bool = False
     structured_tables: bool = False
     figure_metadata: bool = False
+
+
+# Backward-compatible descriptive aliases. They resolve to the existing canonical
+# Pydantic models rather than creating duplicate extraction representations.
+ExtractedDocument = DocumentExtractionResult
+ExtractedElement = ContentBlock
+ExtractedTableCell = TableCell
 
 
 def validate_document_extraction_result(
@@ -322,6 +469,27 @@ def validate_document_extraction_result(
         ExtractionDocumentStatus.PROCESSING,
     ):
         raise_invalid("Document pending or processing status is not a terminal extraction result.")
+
+    expected_outcome: ExtractionOutcome
+    if result.processing_status == ExtractionDocumentStatus.FAILED:
+        expected_outcome = ExtractionOutcome.FAILED
+    elif result.processing_status in (
+        ExtractionDocumentStatus.PARTIAL,
+        ExtractionDocumentStatus.DEGRADED,
+    ):
+        expected_outcome = ExtractionOutcome.PARTIAL
+    elif result.warnings or result.diagnostics:
+        expected_outcome = ExtractionOutcome.SUCCESS_WITH_WARNINGS
+    else:
+        expected_outcome = ExtractionOutcome.SUCCESS
+    if result.extraction_outcome != expected_outcome:
+        raise_invalid("Extraction outcome does not agree with document status and warnings.")
+
+    for diagnostic in result.diagnostics:
+        if diagnostic.page_number is not None and (
+            diagnostic.page_number < 1 or diagnostic.page_number > result.source_page_count
+        ):
+            raise_invalid("Document diagnostic references a page outside the source range.")
 
     pages_by_number: dict[int, ExtractedPage] = {}
     previous_page_number = 0

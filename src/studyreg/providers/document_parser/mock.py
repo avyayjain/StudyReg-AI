@@ -14,15 +14,22 @@ from studyreg.providers.document_parser.schemas import (
     BoundingBox,
     ContentBlock,
     ContentBlockType,
+    DiagnosticCode,
     DocumentExtractionResult,
     ExtractedPage,
     ExtractedTable,
     ExtractionConfiguration,
+    ExtractionDiagnostic,
     ExtractionDocumentStatus,
     ExtractionIssue,
+    ExtractionMetadata,
     ExtractionMethod,
+    ExtractionOutcome,
+    OCRExtractionMetadata,
     PageExtractionStatus,
     ParserCapabilities,
+    ParserExtractionMetadata,
+    PDFExtractionMetadata,
     TableCell,
 )
 
@@ -88,6 +95,25 @@ class MockDocumentParserProvider:
             if extraction_configuration.source_page_count_hint is not None
             else self._page_count
         )
+        extraction_metadata = ExtractionMetadata(
+            pdf=PDFExtractionMetadata(
+                page_count=source_page_count,
+                encrypted=False,
+                title="Deterministic mock PDF",
+            ),
+            ocr=OCRExtractionMetadata(
+                used=False,
+                engine_name=None,
+                engine_version=None,
+                languages=(),
+                confidence=None,
+            ),
+            parser=ParserExtractionMetadata(
+                name=self.provider_name,
+                version=self.provider_version,
+                capabilities=self.capabilities,
+            ),
+        )
 
         if self._scenario == "failed":
             return DocumentExtractionResult(
@@ -100,6 +126,14 @@ class MockDocumentParserProvider:
                 source_page_count=source_page_count,
                 extracted_page_count=0,
                 processing_status=ExtractionDocumentStatus.FAILED,
+                extraction_outcome=ExtractionOutcome.FAILED,
+                extraction_metadata=extraction_metadata,
+                diagnostics=(
+                    ExtractionDiagnostic(
+                        code=DiagnosticCode.EXTRACTION_FAILURE,
+                        message="Complete mock parser failure.",
+                    ),
+                ),
                 missing_page_numbers=tuple(range(1, source_page_count + 1)),
                 failed_page_numbers=(),
                 pages=(),
@@ -220,6 +254,9 @@ class MockDocumentParserProvider:
                     width_points=595.0,
                     height_points=842.0,
                     rotation_degrees=0,
+                    ocr_used=False,
+                    ocr_confidence=None,
+                    ocr_languages=(),
                     status=(
                         PageExtractionStatus.PARTIAL
                         if self._scenario == "partial" and page_number == 2
@@ -245,6 +282,23 @@ class MockDocumentParserProvider:
             source_page_count=source_page_count,
             extracted_page_count=len(pages),
             processing_status=status,
+            extraction_metadata=extraction_metadata,
+            extraction_outcome=(
+                ExtractionOutcome.PARTIAL
+                if self._scenario == "partial"
+                else ExtractionOutcome.SUCCESS
+            ),
+            diagnostics=(
+                (
+                    ExtractionDiagnostic(
+                        code=DiagnosticCode.PARTIAL_EXTRACTION,
+                        message="One mock page is partially extracted.",
+                        page_number=2,
+                    ),
+                )
+                if self._scenario == "partial"
+                else ()
+            ),
             missing_page_numbers=(),
             failed_page_numbers=(),
             pages=tuple(pages),
