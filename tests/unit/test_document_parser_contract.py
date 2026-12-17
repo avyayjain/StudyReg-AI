@@ -15,8 +15,10 @@ from studyreg.providers.document_parser import (
     DocumentParserProvider,
     ExtractionConfiguration,
     ExtractionDocumentStatus,
+    ExtractionIssue,
     InvalidExtractionResultError,
     MockDocumentParserProvider,
+    PageExtractionStatus,
     TableCell,
     create_document_parser_provider,
 )
@@ -63,8 +65,18 @@ def test_protocol_conformance_and_explicit_factory() -> None:
     assert create_document_parser_provider("mock", app_environment="test") is not provider
     with pytest.raises(DocumentParserConfigurationError, match="production"):
         create_document_parser_provider("mock", app_environment="production")
+    with pytest.raises(DocumentParserConfigurationError, match="development"):
+        create_document_parser_provider("mock", app_environment="development")
+    with pytest.raises(DocumentParserConfigurationError, match="missing"):
+        create_document_parser_provider("mock")
+    with pytest.raises(DocumentParserConfigurationError, match="missing"):
+        create_document_parser_provider("mock", app_environment=" ")
     with pytest.raises(DocumentParserConfigurationError, match="no silent fallback"):
-        create_document_parser_provider("unknown")
+        create_document_parser_provider("unknown", app_environment="test")
+    with pytest.raises(DocumentParserConfigurationError, match="missing"):
+        create_document_parser_provider(" ", app_environment="test")
+    with pytest.raises(DocumentParserConfigurationError, match="explicit test"):
+        create_document_parser_provider("mock", app_environment="unknown")
 
 
 def test_mock_is_deterministic_digital_text_german_english(tmp_path: Path) -> None:
@@ -84,7 +96,14 @@ def test_mock_is_deterministic_digital_text_german_english(tmp_path: Path) -> No
     assert any(
         "standard period" in block.text for page in result_a.pages for block in page.content_blocks
     )
-    assert [b.reading_order_index for b in result_a.pages[0].content_blocks] == [0, 1]
+    assert [b.reading_order_index for b in result_a.pages[0].content_blocks] == [0, 1, 3, 4]
+    assert result_a.pages[0].tables[0].reading_order_index == 2
+    assert (
+        result_a.pages[0].content_blocks[-1].referenced_table_id
+        == result_a.pages[0].tables[0].table_id
+    )
+    assert not result_a.pages[0].content_blocks[-1].referenced_figure_id
+    assert not provider_a.capabilities.mixed_text_image
 
 
 def test_mock_structured_table_merged_cells_and_heading_hierarchy(tmp_path: Path) -> None:
@@ -108,8 +127,9 @@ def test_partial_and_complete_failure(tmp_path: Path) -> None:
         partial_path, partial_config
     )
     assert partial.processing_status == ExtractionDocumentStatus.PARTIAL
-    assert partial.missing_page_numbers == (2,)
-    assert partial.extracted_page_count == 2
+    assert partial.missing_page_numbers == ()
+    assert partial.pages[1].status == PageExtractionStatus.PARTIAL
+    assert partial.extracted_page_count == 3
     validate_document_extraction_result(
         partial,
         expected_source_document_id="DOC-001",
@@ -181,6 +201,21 @@ def test_service_rejects_wrong_checksum_and_identity(tmp_path: Path) -> None:
             expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
             source_page_count=3,
             extraction_configuration=_config("DOC-001", page_hint=3),
+        )
+
+    mismatched_version_config = ExtractionConfiguration(
+        source_document_id="DOC-001",
+        source_document_version_id="VER-OTHER",
+        source_page_count_hint=3,
+    )
+    with pytest.raises(SourceDocumentMismatchError, match="version"):
+        service.extract(
+            source_path=path,
+            source_document_id="DOC-001",
+            source_document_version_id="VER-001",
+            expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            source_page_count=3,
+            extraction_configuration=mismatched_version_config,
         )
 
 
@@ -310,5 +345,185 @@ def test_wrong_status_missing_and_checksum_validation(tmp_path: Path) -> None:
         validate_document_extraction_result(
             result,
             expected_sha256="f" * 64,
+            expected_source_page_count=3,
+        )
+
+
+def test_pending_terminal_statuses_are_rejected(tmp_path: Path) -> None:
+    _, checksum, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+    pending_document = result.model_copy(
+        update={"processing_status": ExtractionDocumentStatus.PENDING}
+    )
+    with pytest.raises(InvalidExtractionResultError, match="pending or processing"):
+        validate_document_extraction_result(
+            pending_document,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+    pending_page = result.model_copy(
+        update={
+            "pages": (result.pages[0].model_copy(update={"status": PageExtractionStatus.PENDING}),)
+            + result.pages[1:]
+        }
+    )
+    with pytest.raises(InvalidExtractionResultError, match="Pending page"):
+        validate_document_extraction_result(
+            pending_page,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+
+def test_failed_and_mixed_terminal_page_semantics(tmp_path: Path) -> None:
+    _, checksum, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+
+    failed_page = result.model_copy(
+        update={
+            "processing_status": ExtractionDocumentStatus.PARTIAL,
+            "failed_page_numbers": (2,),
+            "extracted_page_count": 2,
+            "pages": (
+                result.pages[0],
+                result.pages[1].model_copy(update={"status": PageExtractionStatus.FAILED}),
+                result.pages[2],
+            ),
+        }
+    )
+    validate_document_extraction_result(
+        failed_page,
+        expected_sha256=checksum,
+        expected_source_page_count=3,
+    )
+
+    all_failed_pages = tuple(
+        page.model_copy(update={"status": PageExtractionStatus.FAILED}) for page in result.pages
+    )
+    all_failed = result.model_copy(
+        update={
+            "processing_status": ExtractionDocumentStatus.FAILED,
+            "extracted_page_count": 0,
+            "missing_page_numbers": (),
+            "failed_page_numbers": (1, 2, 3),
+            "pages": all_failed_pages,
+        }
+    )
+    validate_document_extraction_result(
+        all_failed,
+        expected_sha256=checksum,
+        expected_source_page_count=3,
+    )
+
+    all_absent = result.model_copy(
+        update={
+            "processing_status": ExtractionDocumentStatus.FAILED,
+            "extracted_page_count": 0,
+            "missing_page_numbers": (1, 2, 3),
+            "failed_page_numbers": (),
+            "pages": (),
+        }
+    )
+    validate_document_extraction_result(
+        all_absent,
+        expected_sha256=checksum,
+        expected_source_page_count=3,
+    )
+
+    mixed = result.model_copy(
+        update={
+            "processing_status": ExtractionDocumentStatus.FAILED,
+            "extracted_page_count": 0,
+            "missing_page_numbers": (2, 3),
+            "failed_page_numbers": (1,),
+            "pages": (result.pages[0].model_copy(update={"status": PageExtractionStatus.FAILED}),),
+        }
+    )
+    validate_document_extraction_result(
+        mixed,
+        expected_sha256=checksum,
+        expected_source_page_count=3,
+    )
+
+
+def test_invalid_counts_hint_warnings_and_page_order(tmp_path: Path) -> None:
+    _, checksum, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+
+    invalid_count = result.model_copy(update={"extracted_page_count": 99})
+    with pytest.raises(InvalidExtractionResultError, match="page count"):
+        validate_document_extraction_result(
+            invalid_count,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+    mismatched_hint = result.model_copy(
+        update={
+            "extraction_configuration": result.extraction_configuration.model_copy(
+                update={"source_page_count_hint": 2}
+            )
+        }
+    )
+    with pytest.raises(InvalidExtractionResultError, match="page-count hint"):
+        validate_document_extraction_result(
+            mismatched_hint,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+    bad_warning = result.model_copy(
+        update={"warnings": (ExtractionIssue(code="BAD_PAGE", message="Bad page", page_number=99),)}
+    )
+    with pytest.raises(InvalidExtractionResultError, match="outside"):
+        validate_document_extraction_result(
+            bad_warning,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+    unordered = result.model_copy(
+        update={"pages": (result.pages[1], result.pages[0], result.pages[2])}
+    )
+    with pytest.raises(InvalidExtractionResultError, match="ascending"):
+        validate_document_extraction_result(
+            unordered,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+
+def test_reading_order_references_resolve_same_page(tmp_path: Path) -> None:
+    _, checksum, _, result = _valid_result(tmp_path, MockDocumentParserProvider())
+
+    duplicate_table_order = result.model_copy(deep=True)
+    first_page = duplicate_table_order.pages[0]
+    duplicate_page = first_page.model_copy(
+        update={"tables": (first_page.tables[0].model_copy(update={"reading_order_index": 1}),)}
+    )
+    duplicate_table_order = duplicate_table_order.model_copy(
+        update={"pages": (duplicate_page,) + duplicate_table_order.pages[1:]}
+    )
+    with pytest.raises(InvalidExtractionResultError, match="reading-order"):
+        validate_document_extraction_result(
+            duplicate_table_order,
+            expected_sha256=checksum,
+            expected_source_page_count=3,
+        )
+
+    bad_reference = result.model_copy(deep=True)
+    first_page = bad_reference.pages[0]
+    bad_blocks = tuple(
+        block.model_copy(update={"referenced_table_id": "tbl-p999"})
+        if block.block_type == ContentBlockType.TABLE_REFERENCE
+        else block
+        for block in first_page.content_blocks
+    )
+    bad_page = first_page.model_copy(update={"content_blocks": bad_blocks})
+    bad_reference = bad_reference.model_copy(
+        update={"pages": (bad_page,) + bad_reference.pages[1:]}
+    )
+    with pytest.raises(InvalidExtractionResultError, match="same page"):
+        validate_document_extraction_result(
+            bad_reference,
+            expected_sha256=checksum,
             expected_source_page_count=3,
         )

@@ -81,7 +81,11 @@ class DocumentExtractionService:
                 error_code="SOURCE_DOCUMENT_MISMATCH",
             )
         if config.source_document_version_id != source_document_version_id:
-            raise ValueError("Extraction configuration source_document_version_id is inconsistent.")
+            raise SourceDocumentMismatchError(
+                "Extraction configuration source_document_version_id is inconsistent.",
+                provider=self._provider.provider_name,
+                error_code="SOURCE_DOCUMENT_VERSION_MISMATCH",
+            )
 
         result = self._provider.extract(source_path, config)
         validated = validate_document_extraction_result(

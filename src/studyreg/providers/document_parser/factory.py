@@ -10,23 +10,36 @@ from studyreg.providers.document_parser.mock import MockDocumentParserProvider
 def create_document_parser_provider(
     provider_name: str,
     *,
-    app_environment: str = "test",
+    app_environment: str | None = None,
 ) -> DocumentParserProvider:
     """Create a named parser provider without a mock fallback."""
 
-    normalized = provider_name.strip().lower()
-    if normalized == "mock":
-        if app_environment.strip().lower() == "production":
-            raise DocumentParserConfigurationError(
-                "Mock document parser provider must not be used in production.",
-                provider="mock",
-                error_code="MOCK_FORBIDDEN_IN_PRODUCTION",
-            )
-        return MockDocumentParserProvider()
-    if not normalized:
+    if not isinstance(provider_name, str) or not provider_name.strip():
         raise DocumentParserConfigurationError(
             "PARSER_PROVIDER is missing or empty.",
             error_code="MISSING_PROVIDER_CONFIGURATION",
+        )
+    if not isinstance(app_environment, str) or not app_environment.strip():
+        raise DocumentParserConfigurationError(
+            "APP_ENV is missing or empty.",
+            error_code="MISSING_APP_ENVIRONMENT",
+        )
+
+    normalized = provider_name.strip().lower()
+    environment = app_environment.strip().lower()
+    if normalized == "mock":
+        if environment == "test":
+            return MockDocumentParserProvider()
+        if environment in {"production", "development", "staging"}:
+            raise DocumentParserConfigurationError(
+                f"Mock document parser provider must not be used in {environment}.",
+                provider="mock",
+                error_code="MOCK_FORBIDDEN_IN_ENVIRONMENT",
+            )
+        raise DocumentParserConfigurationError(
+            f"Mock document parser provider requires explicit test environment; got {environment}.",
+            provider="mock",
+            error_code="INVALID_APP_ENVIRONMENT",
         )
     raise DocumentParserConfigurationError(
         f"Document parser provider '{normalized}' is not implemented; no silent fallback.",

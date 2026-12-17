@@ -423,7 +423,10 @@ Because no retry columns/settings exist yet on `Settings` or `IngestionJob`, the
 1. **Schema Prerequisite Migration (`f942459f5664` — Completed):** `uq_ingestion_jobs_id_source_doc`, `job_type`, `uq_ingestion_jobs_one_active_per_doc`, `active_ingestion_job_id`, `last_committed_status`, `active_preview_generation`, and `fk_source_documents_active_job_same_doc` applied in PostgreSQL 15.
 2. **Stage 2C-C2 (Completed):** `DocumentStorage` / `LocalDocumentStorage` job scratch, preview generations, per-job `SentinelFileLock`, keyset candidate query, DB-clock lease helpers, and worker `Settings`.
 3. **Stage 2C-C3 (Completed):** `RetryAllocationService`, `ReconciliationService` (`dry_run=True|False`) + `scripts/reconcile_storage.py`, `LeaseHeartbeatController`, `SingleJobExecutor` (Flows A/B/C + Tx B/C/F + reverse-FK replacement purge + ambiguous commit check), `IngestionWorker` keyset runner + contention backoff, and `NoOpPlaceholderProcessor` verified via unit + live PostgreSQL tests.
-4. **Next — Phase 1D–1E (Multi-Program / RBAC Foundation + Extractors & Retrieval):** Land `StudyProgram` / `ProgramRegulationApplicability` / RBAC & `security_audit_logs` migration (Phase 1D) and `corpus_fingerprint` invalidation hooks in Transaction C, run the **Docling Feasibility Gate** benchmark on representative German/English SPO PDFs, implement `DocumentParserProvider` (`PyMuPDFTesseractParser` + optional `DoclingParserAdapter`), derived-content repositories (`Section` through `ChunkEmbedding`), CPU-first `intfloat/multilingual-e5-small` batch embeddings, and program-aware retrieval (`src/studyreg/retrieval/`) keeping valid `'degraded'` documents searchable.
+4. **Phase 1D (Completed):** multi-program applicability, RBAC foundation and security audit infrastructure are implemented.
+5. **Phase 1E-A (Completed):** PDF extraction benchmark completed; PyMuPDF + Tesseract retained only as the provisional baseline and remains subject to licensing approval.
+6. **Phase 1E-B (Implemented; approval pending corrections review):** normalized parser provider, extraction schemas, mock provider and database-free orchestration boundary are implemented. Do not integrate extraction into the production worker until this contract is approved.
+7. **Phase 1E-C (Deferred):** embedding generation and indexing begin only after Phase 1E-B source review approval.
 
 ---
 
@@ -445,22 +448,24 @@ Content block types are heading, paragraph, list item, caption, footnote, table 
 
 All bounding boxes use `pdf_points_top_left`: coordinates are PDF points (`72` points per inch), `(0, 0)` is the top-left of the original page, x increases right and y increases down. Page width/height use the same declared coordinate system. Rotation is reported explicitly; providers must not silently normalize or mix top-left PDF points with another coordinate system.
 
-Tables retain table ID, page, bounding box, row/column dimensions, 0-based cells and row/column spans, header rows/cell flags, optional caption and Markdown derived representation. Markdown is not authoritative. Figures retain region metadata and optional caption; no image understanding or diagram interpretation is claimed.
+Tables retain table ID, page, page-level reading-order index, bounding box, row/column dimensions, 0-based cells and row/column spans, header rows/cell flags, optional caption and Markdown derived representation. Markdown is not authoritative. Figures retain region metadata, page-level reading-order index and optional caption; no image understanding or diagram interpretation is claimed. Table-reference and figure-reference blocks carry explicit element IDs so downstream reconstruction can reconstruct blocks, tables and figures in one page reading order.
 
 ### 8.3 Partial success and failures
 
-Missing pages are derived and reported as the original source page numbers absent from `pages`. An absent failed page may be represented by `missing_page_numbers`; if a failed page entry is present, `failed_page_numbers` identifies it. Completed extraction requires every source page and no failed/missing page. Partial/degraded extraction requires explicit missing or failed pages. Failed extraction has zero successful extracted pages and reports all source pages missing.
+Pending document and pending page statuses are lifecycle-invalid in provider output. Final document results use completed, partial, degraded or failed. A completed document has every source page as a completed entry and no missing/failed pages. Partial/degraded requires at least one usable completed or partial page and at least one partial, failed or missing page. A partial page counts in `extracted_page_count`; a failed page does not. Failed extraction requires zero usable pages and accounts for every source page as either an explicit failed page entry or an absent page in `missing_page_numbers`. `missing_page_numbers` refers only to absent entries; `failed_page_numbers` refers only to failed entries, and the two sets are disjoint.
 
 Validation rejects duplicate pages/IDs, invalid page references, duplicate reading-order indexes, non-finite or out-of-page boxes, invalid table dimensions/cells/spans, checksum or source identity mismatch, and invalid status/coverage combinations. Provider exceptions are typed and propagate; no catch-and-mock fallback exists.
 
 ### 8.4 ORM mapping and genuine gaps
 
 - `SourceDocument`: source identity, checksum, source page count and document processing status.
-- `DocumentPage`: per-page text and extraction method; page dimensions, rotation, parser provenance and warnings fit its existing `extraction_metadata` JSONB.
-- `Section`: heading hierarchy, section path and display order.
-- `Paragraph`: verbatim block text and reading order via `display_order`; block IDs, bboxes, confidence and extraction method fit JSONB at later persistence stage, but no dedicated column exists. This is intermediate provenance, not a reason for a migration in 1E-B.
-- `DocumentTable`: page/section/caption, `structured_data` for authoritative cells/spans/headers and `markdown_text`; table bboxes/parser warnings fit `extraction_metadata`.
+- `DocumentPage`: can store page text, extraction method and existing page metadata. Page dimensions, rotation, parser provenance, warnings, and missing/failed page outcome can fit `extraction_metadata`; no dedicated page status or bbox column exists.
+- `Section`: heading hierarchy, section path and display order. It has no extraction-metadata JSONB field, so parser block IDs, bboxes, confidence and page provenance cannot be stored directly on `Section` in the current schema.
+- `Paragraph`: verbatim block text and reading order via `display_order`. It has no extraction-metadata JSONB field, so stable block IDs, bboxes, confidence, extraction method and table/figure element references have no dedicated/JSONB paragraph persistence field. These remain mapped/intermediate provenance until a later persistence mapper resolves the storage decision.
+- `DocumentTable`: page/section/caption, `structured_data` for authoritative cells/spans/headers and `markdown_text`; table bboxes, page-level reading order, parser warnings and provider metadata fit `extraction_metadata`.
 - `Chunk` and `ChunkElement`: later-only; map chunk page ranges and paragraph/table provenance. Extraction and chunking remain separate phases.
+
+The existing ORM `ExtractionMethod` values are `native_text`, `ocr`, `mixed` and `pending`. The normalized contract's `unknown` extraction method has no direct valid ORM mapping and must not be written to `DocumentPage.extraction_method` without an explicit later mapping decision. Figure regions also have no dedicated ORM table or JSONB field outside parser intermediate data. These genuine persistence limitations are intentionally not resolved by migration or speculative fields in 1E-B.
 
 No migration is introduced. The existing `structured_data` validator is sufficient to accept the existing JSONB envelope but any future 1E-C mapper must populate it explicitly. Missing/failed page lists and stable block/figure/bbox metadata are extraction outcome data, not duplicated or speculative database tables.
 

@@ -56,7 +56,7 @@ class MockDocumentParserProvider:
         return ParserCapabilities(
             digital_text=True,
             ocr=False,
-            mixed_text_image=True,
+            mixed_text_image=False,
             reading_order=True,
             structured_tables=True,
             figure_metadata=False,
@@ -111,13 +111,7 @@ class MockDocumentParserProvider:
             )
 
         pages: list[ExtractedPage] = []
-        missing: tuple[int, ...] = ()
-        if self._scenario == "partial" and source_page_count >= 2:
-            missing = (2,)
-
         for page_number in range(1, source_page_count + 1):
-            if page_number in missing:
-                continue
             heading = ContentBlock(
                 block_id=f"blk-p{page_number}-001",
                 block_type=ContentBlockType.HEADING,
@@ -143,12 +137,25 @@ class MockDocumentParserProvider:
                 extraction_method=ExtractionMethod.NATIVE_TEXT,
                 confidence=1.0,
             )
+            subsequent_text = ContentBlock(
+                block_id=f"blk-p{page_number}-003",
+                block_type=ContentBlockType.PARAGRAPH,
+                text="Nach der Tabelle folgen weitere Prüfungsinformationen."
+                if page_number == 1
+                else "Further examination information follows.",
+                reading_order_index=3,
+                page_number=page_number,
+                bounding_box=BoundingBox(x0=54, y0=340, x1=540, y1=380),
+                extraction_method=ExtractionMethod.NATIVE_TEXT,
+                confidence=1.0,
+            )
             tables: tuple[ExtractedTable, ...] = ()
             if page_number == 1:
                 tables = (
                     ExtractedTable(
                         table_id="tbl-p1-001",
                         page_number=1,
+                        reading_order_index=2,
                         bounding_box=BoundingBox(x0=54, y0=180, x1=540, y1=320),
                         row_count=3,
                         column_count=3,
@@ -193,19 +200,41 @@ class MockDocumentParserProvider:
                         ),
                     ),
                 )
+            content_blocks = (heading, paragraph)
+            if page_number == 1:
+                table_reference = ContentBlock(
+                    block_id="blk-p1-004",
+                    block_type=ContentBlockType.TABLE_REFERENCE,
+                    text="Table 1",
+                    reading_order_index=4,
+                    page_number=1,
+                    extraction_method=ExtractionMethod.NATIVE_TEXT,
+                    referenced_table_id="tbl-p1-001",
+                )
+                content_blocks = (heading, paragraph, subsequent_text, table_reference)
+            else:
+                content_blocks = (heading, paragraph, subsequent_text)
             pages.append(
                 ExtractedPage(
                     page_number=page_number,
                     width_points=595.0,
                     height_points=842.0,
                     rotation_degrees=0,
-                    status=PageExtractionStatus.COMPLETED,
-                    content_blocks=(heading, paragraph),
+                    status=(
+                        PageExtractionStatus.PARTIAL
+                        if self._scenario == "partial" and page_number == 2
+                        else PageExtractionStatus.COMPLETED
+                    ),
+                    content_blocks=content_blocks,
                     tables=tables,
                 )
             )
 
-        status = ExtractionDocumentStatus.PARTIAL if missing else ExtractionDocumentStatus.COMPLETED
+        status = (
+            ExtractionDocumentStatus.PARTIAL
+            if self._scenario == "partial"
+            else ExtractionDocumentStatus.COMPLETED
+        )
         return DocumentExtractionResult(
             source_document_id=extraction_configuration.source_document_id,
             source_document_version_id=extraction_configuration.source_document_version_id,
@@ -216,18 +245,18 @@ class MockDocumentParserProvider:
             source_page_count=source_page_count,
             extracted_page_count=len(pages),
             processing_status=status,
-            missing_page_numbers=missing,
+            missing_page_numbers=(),
             failed_page_numbers=(),
             pages=tuple(pages),
             warnings=(
                 (
                     ExtractionIssue(
                         code="MOCK_PARTIAL_PAGE",
-                        message="One mock page was omitted.",
+                        message="One mock page is partially extracted.",
                         page_number=2,
                     ),
                 )
-                if missing
+                if self._scenario == "partial"
                 else ()
             ),
         )

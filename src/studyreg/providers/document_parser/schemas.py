@@ -106,6 +106,20 @@ class ContentBlock(BaseModel):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     parent_section_id: str | None = Field(default=None, max_length=128)
     heading_level: int | None = Field(default=None, ge=1, le=6)
+    referenced_table_id: str | None = Field(default=None, max_length=128)
+    referenced_figure_id: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def valid_element_reference(self) -> ContentBlock:
+        if self.block_type == ContentBlockType.TABLE_REFERENCE and not self.referenced_table_id:
+            raise ValueError("A table-reference block must reference a table.")
+        if self.block_type == ContentBlockType.FIGURE_REFERENCE and not self.referenced_figure_id:
+            raise ValueError("A figure-reference block must reference a figure.")
+        if self.block_type != ContentBlockType.TABLE_REFERENCE and self.referenced_table_id:
+            raise ValueError("Only table-reference blocks may reference tables.")
+        if self.block_type != ContentBlockType.FIGURE_REFERENCE and self.referenced_figure_id:
+            raise ValueError("Only figure-reference blocks may reference figures.")
+        return self
 
 
 class TableCell(BaseModel):
@@ -124,6 +138,7 @@ class ExtractedTable(BaseModel):
 
     table_id: str = Field(min_length=1, max_length=128)
     page_number: int = Field(ge=1)
+    reading_order_index: int = Field(ge=0)
     bounding_box: BoundingBox
     row_count: int = Field(ge=1)
     column_count: int = Field(ge=1)
@@ -139,6 +154,7 @@ class ExtractedFigure(BaseModel):
 
     figure_id: str = Field(min_length=1, max_length=128)
     page_number: int = Field(ge=1)
+    reading_order_index: int = Field(ge=0)
     bounding_box: BoundingBox
     caption: str | None = None
     warnings: tuple[ExtractionIssue, ...] = ()
@@ -291,13 +307,34 @@ def validate_document_extraction_result(
             or result.source_page_count != expected_source_page_count
         ):
             raise_invalid("Extraction source page count differs from the original PDF.")
+    if (
+        result.extraction_configuration.source_page_count_hint is not None
+        and result.extraction_configuration.source_page_count_hint != result.source_page_count
+    ):
+        raise_invalid("Extraction page-count hint differs from the source page count.")
+    for issue in (*result.warnings, *result.errors):
+        if issue.page_number is not None and (
+            issue.page_number < 1 or issue.page_number > result.source_page_count
+        ):
+            raise_invalid("Document warning or error references a page outside the source range.")
+    if result.processing_status in (
+        ExtractionDocumentStatus.PENDING,
+        ExtractionDocumentStatus.PROCESSING,
+    ):
+        raise_invalid("Document pending or processing status is not a terminal extraction result.")
 
     pages_by_number: dict[int, ExtractedPage] = {}
+    previous_page_number = 0
     for page in result.pages:
+        if page.status == PageExtractionStatus.PENDING:
+            raise_invalid("Pending page status is not allowed in provider output.")
         if page.page_number < 1 or page.page_number > result.source_page_count:
             raise_invalid("Page number is outside the original PDF page range.")
         if page.page_number in pages_by_number:
             raise_invalid("Duplicate page numbers are not allowed.")
+        if page.page_number <= previous_page_number:
+            raise_invalid("Page entries must be ordered by ascending original page number.")
+        previous_page_number = page.page_number
         pages_by_number[page.page_number] = page
 
     exact_missing = tuple(
@@ -315,8 +352,20 @@ def validate_document_extraction_result(
         raise_invalid("Failed page numbers do not match failed extracted page entries.")
     if set(result.failed_page_numbers) & set(exact_missing):
         raise_invalid("A missing page cannot also be marked as an extracted failed page.")
+    if len(set(result.missing_page_numbers)) != len(result.missing_page_numbers):
+        raise_invalid("Missing page numbers must not contain duplicates.")
+    if len(set(result.failed_page_numbers)) != len(result.failed_page_numbers):
+        raise_invalid("Failed page numbers must not contain duplicates.")
+    if tuple(sorted(result.missing_page_numbers)) != result.missing_page_numbers:
+        raise_invalid("Missing page numbers must be ordered ascending.")
+    if tuple(sorted(result.failed_page_numbers)) != result.failed_page_numbers:
+        raise_invalid("Failed page numbers must be ordered ascending.")
 
-    extracted_count = sum(1 for page in result.pages if page.status != PageExtractionStatus.FAILED)
+    extracted_count = sum(
+        1
+        for page in result.pages
+        if page.status in (PageExtractionStatus.COMPLETED, PageExtractionStatus.PARTIAL)
+    )
     if result.extracted_page_count != extracted_count:
         raise_invalid("Extracted page count does not match the extracted page entries.")
 
@@ -333,21 +382,31 @@ def validate_document_extraction_result(
         ExtractionDocumentStatus.PARTIAL,
         ExtractionDocumentStatus.DEGRADED,
     ):
-        if not exact_missing and not exact_failed:
+        if extracted_count == 0:
+            raise_invalid("Partial or degraded extraction must contain usable extracted pages.")
+        if (
+            not exact_missing
+            and not exact_failed
+            and not any(page.status == PageExtractionStatus.PARTIAL for page in result.pages)
+        ):
             raise_invalid(
-                "Partial or degraded extraction must explicitly report missing or failed pages."
+                "Partial or degraded extraction must contain partial, failed or missing pages."
             )
     elif result.processing_status == ExtractionDocumentStatus.FAILED:
-        if result.extracted_page_count != 0 or exact_missing != tuple(
-            range(1, result.source_page_count + 1)
-        ):
-            raise_invalid("Failed extraction must report every source page as missing.")
+        if extracted_count != 0:
+            raise_invalid("Failed extraction must contain zero usable extracted pages.")
+        accounted = set(exact_missing) | set(exact_failed)
+        if accounted != set(range(1, result.source_page_count + 1)):
+            raise_invalid("Failed extraction must account for every source page.")
 
     block_ids: set[str] = set()
     table_ids: set[str] = set()
     figure_ids: set[str] = set()
     for page in result.pages:
         order_indexes: set[int] = set()
+        for issue in page.warnings:
+            if issue.page_number is not None and issue.page_number != page.page_number:
+                raise_invalid("Page warning references a different containing page.")
         for block in page.content_blocks:
             if block.page_number != page.page_number:
                 raise_invalid("Content block references a page different from its containing page.")
@@ -370,6 +429,12 @@ def validate_document_extraction_result(
                     raise_invalid("Content block bounding box exceeds its page coordinate bounds.")
 
         for table in page.tables:
+            if table.reading_order_index in order_indexes:
+                raise_invalid("Duplicate page-level reading-order indexes are not allowed.")
+            order_indexes.add(table.reading_order_index)
+            for issue in table.warnings:
+                if issue.page_number is not None and issue.page_number != page.page_number:
+                    raise_invalid("Table warning references a different containing page.")
             if table.table_id in table_ids:
                 raise_invalid("Duplicate table identifiers are not allowed.")
             table_ids.add(table.table_id)
@@ -410,6 +475,12 @@ def validate_document_extraction_result(
                     raise_invalid("Header row index exceeds table dimensions.")
 
         for figure in page.figures:
+            if figure.reading_order_index in order_indexes:
+                raise_invalid("Duplicate page-level reading-order indexes are not allowed.")
+            order_indexes.add(figure.reading_order_index)
+            for issue in figure.warnings:
+                if issue.page_number is not None and issue.page_number != page.page_number:
+                    raise_invalid("Figure warning references a different containing page.")
             if figure.figure_id in figure_ids:
                 raise_invalid("Duplicate figure identifiers are not allowed.")
             figure_ids.add(figure.figure_id)
@@ -425,5 +496,18 @@ def validate_document_extraction_result(
                 or bbox.y1 > page.height_points
             ):
                 raise_invalid("Figure bounding box exceeds its page coordinate bounds.")
+        table_ids_on_page = {table.table_id for table in page.tables}
+        figure_ids_on_page = {figure.figure_id for figure in page.figures}
+        for block in page.content_blocks:
+            if block.referenced_table_id is not None and (
+                block.referenced_table_id not in table_ids_on_page
+            ):
+                raise_invalid("Table-reference block does not resolve to a table on the same page.")
+            if block.referenced_figure_id is not None and (
+                block.referenced_figure_id not in figure_ids_on_page
+            ):
+                raise_invalid(
+                    "Figure-reference block does not resolve to a figure on the same page."
+                )
 
     return result
