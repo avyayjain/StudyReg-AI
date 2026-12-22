@@ -58,7 +58,23 @@ def test_valid_development_configuration(tmp_path: Path) -> None:
     assert settings.LOG_LEVEL == "DEBUG"
     assert settings.DATABASE_SCHEMA == "studyreg"
     assert settings.EMBEDDING_DIMENSIONS == 384
+    assert settings.BM25_TOP_K == 30
+    assert settings.VECTOR_TOP_K == 30
+    assert settings.RRF_K == 60
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("bad_rrf_k", [0, -1, 1, 59, 61, 1000, 1001, True, False])
+def test_invalid_rrf_k_rejected(bad_rrf_k: int | bool) -> None:
+    """RRF_K must equal 60 per ADR 0006 and must not be a boolean."""
+    with pytest.raises(ValidationError):
+        Settings(**_base_dev_kwargs(RRF_K=bad_rrf_k))
+
+
+def test_valid_rrf_k_accepted() -> None:
+    """RRF_K accepts 60 per ADR 0006."""
+    settings = Settings(**_base_dev_kwargs(RRF_K=60))
+    assert settings.RRF_K == 60
 
 
 def test_valid_test_configuration() -> None:

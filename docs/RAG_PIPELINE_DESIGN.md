@@ -1,7 +1,7 @@
 # StudyReg AI — Program-Aware Retrieval, Semantic Cache & RAG Pipeline Design
 
 - **Document Status:** Revised v2.1 (Phase 1C Multi-Program, Mandatory Hybrid BM25 + Vector + RRF + Reranker & Semantic Cache Revision)
-- **Implementation Status:** `EmbeddingProvider`, `LLMClient`, `OutboundLLMRequest`, and `Chunk`/`ChunkEmbedding` schemas exist. Executable modules under `src/studyreg/retrieval/` (`LexicalBM25RetrieverProvider`, `VectorRetrieverProvider`, `HybridRetriever`, `RerankerProvider`) and `src/studyreg/providers/cache/` are planned in **Phase 1E** (`NoOpSemanticCache`) and **Phase 2A** (`RedisSemanticCacheAdapter`).
+- **Implementation Status:** `EmbeddingProvider`, `LLMClient`, `OutboundLLMRequest`, and `Chunk`/`ChunkEmbedding` schemas exist. Phase 1E-D implements scoped application BM25, pgvector cosine retrieval, and reciprocal rank fusion behind existing ports. Cross-encoder reranking and `src/studyreg/providers/cache/` remain deferred.
 - **Related ADR:** [ADR-0006](./adr/0006-hybrid-bm25-vector-retrieval-and-reranking.md)
 
 ---

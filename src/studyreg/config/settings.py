@@ -251,6 +251,11 @@ class Settings(BaseSettings):
     CHUNK_TARGET_TOKENS: int = Field(default=650, ge=50, le=2000)
     CHUNK_OVERLAP_TOKENS: int = Field(default=80, ge=0, le=500)
 
+    # --- Hybrid Retrieval ------------------------------------------------------
+    BM25_TOP_K: int = Field(default=30, ge=1, le=200)
+    VECTOR_TOP_K: int = Field(default=30, ge=1, le=200)
+    RRF_K: int = Field(default=60, ge=60, le=60)
+
     # --- Authentication & Worker Identity -------------------------------------
     AUTH_PROVIDER: Literal["oidc", "dev"] = "oidc"
     AUTH_ALLOW_ANONYMOUS_PUBLIC: bool = False
@@ -325,6 +330,9 @@ class Settings(BaseSettings):
         "RECONCILIATION_BATCH_SIZE",
         "OIDC_JWKS_CACHE_TTL_SECONDS",
         "OIDC_CLOCK_SKEW_SECONDS",
+        "BM25_TOP_K",
+        "VECTOR_TOP_K",
+        "RRF_K",
         mode="before",
     )
     @classmethod
