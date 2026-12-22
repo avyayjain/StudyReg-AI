@@ -57,7 +57,7 @@ def test_phase1_schema_revision_tables_indexes_and_role_privileges() -> None:
     try:
         with engine.connect() as conn:
             rev = conn.execute(text("SELECT version_num FROM studyreg.alembic_version")).scalar()
-            assert rev == "1055a820011e"
+            assert rev in {"1055a820011e", "2b01a1b2c3d4"}
 
             tables = {
                 row[0]

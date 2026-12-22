@@ -1,0 +1,45 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 564 >>
+stream
+BT /F2 16 Tf 50 780 Td (Prüfungsordnung Informatik M.Sc.) Tj ET
+BT /F2 13 Tf 50 740 Td (§ 14 Bearbeitungszeit der Masterarbeit) Tj ET
+BT /F1 11 Tf 50 715 Td (Die Bearbeitungszeit der Masterarbeit beträgt sechs Monate und umfasst 30 ECTS.) Tj ET
+BT /F1 11 Tf 50 695 Td (Eine Verlängerung um höchstens zwei Monate ist auf Antrag möglich.) Tj ET
+0.5 w 50 600 400 50 re S 50 625 m 450 625 l S 250 600 m 250 650 l S
+BT /F2 10 Tf 60 633 Td (Modul) Tj ET
+BT /F2 10 Tf 260 633 Td (ECTS) Tj ET
+BT /F1 10 Tf 60 608 Td (Masterarbeit) Tj ET
+BT /F1 10 Tf 260 608 Td (30) Tj ET
+
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000212 00000 n 
+0000000314 00000 n 
+0000000450 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1065
+%%EOF

@@ -520,6 +520,8 @@ def test_isolated_migration_8a7fd822fa89_backfill_and_downgrade_roundtrip() -> N
     """Verify live PostgreSQL upgrade backfill & downgrade reconstruction inside rolled-back DDL."""
     with _isolated_1da_migration_ops() as (conn, mig):
         # 1. Downgrade from 8a7fd822fa89 back to f942459f5664 inside uncommitted tx.
+        # Drop later Phase 2B dependent table inside the same rolled-back transaction if present.
+        conn.execute(text("DROP TABLE IF EXISTS studyreg.regulation_cross_references"))
         mig.downgrade()
         cols_after_down = {
             row[0]
