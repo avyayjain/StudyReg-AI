@@ -43,6 +43,7 @@ def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
         f"{DEFAULT_APPLICATION_SCHEMA}.institutions",
         f"{DEFAULT_APPLICATION_SCHEMA}.study_programs",
         f"{DEFAULT_APPLICATION_SCHEMA}.regulations",
+        f"{DEFAULT_APPLICATION_SCHEMA}.regulation_cross_references",
         f"{DEFAULT_APPLICATION_SCHEMA}.program_regulation_applicability",
         f"{DEFAULT_APPLICATION_SCHEMA}.regulation_versions",
         f"{DEFAULT_APPLICATION_SCHEMA}.source_documents",
@@ -68,6 +69,8 @@ def test_all_fifteen_tables_registered_and_fks_use_restrict() -> None:
         assert table.schema == DEFAULT_APPLICATION_SCHEMA
         for fk in table.foreign_keys:
             if table.name == "user_program_memberships" and fk.parent.name == "granted_by_user_id":
+                assert fk.ondelete == "SET NULL"
+            elif table.name == "regulation_cross_references" and fk.parent.nullable:
                 assert fk.ondelete == "SET NULL"
             else:
                 assert fk.ondelete == "RESTRICT"
@@ -404,7 +407,7 @@ def test_all_fifteen_models_compile_postgresql_ddl_cleanly() -> None:
     """In-memory PostgreSQL DDL compilation succeeds for all 15 tables and indexes."""
     dialect = postgresql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 21
+    assert len(tables) == 22
 
     for table in tables:
         ddl = str(CreateTable(table).compile(dialect=dialect))

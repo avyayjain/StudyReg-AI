@@ -64,7 +64,7 @@ def test_alembic_ini_has_no_hardcoded_credentials_and_loads_script_dir() -> None
     assert Path(script_dir.dir).resolve() == (PROJECT_ROOT / "alembic").resolve()
     heads = script_dir.get_heads()
     assert len(heads) == 1
-    assert heads[0] == "1055a820011e"
+    assert heads[0] == "2b01a1b2c3d4"
 
 
 def test_migration_engine_uses_migration_role_not_app_or_postgres() -> None:
@@ -112,6 +112,7 @@ def test_target_metadata_registers_application_tables() -> None:
         "studyreg.institutions",
         "studyreg.study_programs",
         "studyreg.regulations",
+        "studyreg.regulation_cross_references",
         "studyreg.program_regulation_applicability",
         "studyreg.regulation_versions",
         "studyreg.source_documents",

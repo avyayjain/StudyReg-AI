@@ -48,6 +48,7 @@ from studyreg.models.paragraph import Paragraph
 from studyreg.models.program_regulation_applicability import ProgramRegulationApplicability
 from studyreg.models.query_log import QueryLog
 from studyreg.models.regulation import Regulation
+from studyreg.models.regulation_cross_reference import RegulationCrossReference
 from studyreg.models.regulation_version import RegulationVersion
 from studyreg.models.section import Section
 from studyreg.models.security_audit_log import SecurityAuditLog
@@ -98,6 +99,7 @@ __all__ = [
     "QueryLanguage",
     "QueryLog",
     "Regulation",
+    "RegulationCrossReference",
     "RegulationVersion",
     "RegulationVisibility",
     "RetrievalMode",

@@ -20,6 +20,7 @@ from studyreg.providers.document_parser.exceptions import (
 )
 from studyreg.providers.document_parser.factory import create_document_parser_provider
 from studyreg.providers.document_parser.mock import MockDocumentParserProvider
+from studyreg.providers.document_parser.pdfplumber_tesseract import PdfPlumberTesseractParser
 from studyreg.providers.document_parser.schemas import (
     BoundingBox,
     ContentBlock,
@@ -84,6 +85,7 @@ __all__ = [
     "ParserTimeoutError",
     "PasswordProtectedPDFError",
     "ParserCapabilities",
+    "PdfPlumberTesseractParser",
     "SourceChecksumMismatchError",
     "SourceDocumentMismatchError",
     "TableCell",

@@ -707,8 +707,9 @@ class ProgramAdminService:
         *,
         study_program_id: uuid.UUID,
         as_of_date: date,
+        visibility_levels: Sequence[str] | None = None,
     ) -> list[RegulationSummary]:
-        """Return regulations eligible for online Q&A retrieval on an explicit `as_of_date`."""
+        """Return eligible online regulations, optionally prefiltered by caller visibility."""
         if isinstance(as_of_date, datetime) or not isinstance(as_of_date, date):
             raise ProgramValidationError("as_of_date must be an explicit date instance.")
 
@@ -727,6 +728,7 @@ class ProgramAdminService:
             session,
             study_program_id=study_program_id,
             as_of_date=as_of_date,
+            visibility_levels=visibility_levels,
         )
         return [RegulationSummary.from_model(reg) for reg in regs]
 

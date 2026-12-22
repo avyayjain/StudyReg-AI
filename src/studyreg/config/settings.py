@@ -226,6 +226,10 @@ class Settings(BaseSettings):
     )
     EU_API_BASE_URL: str | None = Field(default=None, repr=False)
 
+    PARSER_PROVIDER: Literal["mock", "pdfplumber_tesseract", "pdfplumber"] = "pdfplumber_tesseract"
+    OCR_MODE: Literal["never", "auto", "always"] = "auto"
+    TESSERACT_CMD: str | None = None
+
     # --- Storage Paths --------------------------------------------------------
     DATA_DIR: Path = Field(default=Path("./data"))
     DOCUMENT_STORAGE_DIR: Path = Field(default=Path("./data/documents"))
@@ -251,10 +255,21 @@ class Settings(BaseSettings):
     CHUNK_TARGET_TOKENS: int = Field(default=650, ge=50, le=2000)
     CHUNK_OVERLAP_TOKENS: int = Field(default=80, ge=0, le=500)
 
-    # --- Hybrid Retrieval ------------------------------------------------------
+    # --- Hybrid Retrieval & Cross-Encoder Reranking ---------------------------
     BM25_TOP_K: int = Field(default=30, ge=1, le=200)
     VECTOR_TOP_K: int = Field(default=30, ge=1, le=200)
     RRF_K: int = Field(default=60, ge=60, le=60)
+    RERANKER_PROVIDER: Literal["local", "mock", "disabled"] = "local"
+    RERANKER_MODEL: str = Field(default="BAAI/bge-reranker-v2-m3", min_length=1)
+    RERANKER_DEVICE: Literal["cpu", "cuda", "auto"] = "cpu"
+    RERANK_CANDIDATE_LIMIT: int = Field(default=25, ge=1, le=40)
+    FINAL_CONTEXT_TOP_K: int = Field(default=6, ge=1, le=20)
+    RERANKER_TIMEOUT_SECONDS: float = Field(
+        default=2.0,
+        gt=0.0,
+        le=MAX_PROVIDER_TIMEOUT_SECONDS,
+    )
+    RERANKER_BATCH_SIZE: int = Field(default=8, ge=1, le=32)
 
     # --- Authentication & Worker Identity -------------------------------------
     AUTH_PROVIDER: Literal["oidc", "dev"] = "oidc"
@@ -275,7 +290,13 @@ class Settings(BaseSettings):
     )
 
     @field_validator(
-        "APP_ENV", "EMBEDDING_PROVIDER", "LLM_PROVIDER", "AUTH_PROVIDER", mode="before"
+        "APP_ENV",
+        "EMBEDDING_PROVIDER",
+        "LLM_PROVIDER",
+        "AUTH_PROVIDER",
+        "RERANKER_PROVIDER",
+        "RERANKER_DEVICE",
+        mode="before",
     )
     @classmethod
     def _normalize_enum_strings(cls, value: object) -> object:
@@ -309,6 +330,7 @@ class Settings(BaseSettings):
         "WORKER_POLL_INTERVAL_SECONDS",
         "WORKER_MAX_CONTENTION_BACKOFF_SECONDS",
         "OIDC_HTTP_TIMEOUT_SECONDS",
+        "RERANKER_TIMEOUT_SECONDS",
         mode="before",
     )
     @classmethod
@@ -333,6 +355,9 @@ class Settings(BaseSettings):
         "BM25_TOP_K",
         "VECTOR_TOP_K",
         "RRF_K",
+        "RERANK_CANDIDATE_LIMIT",
+        "FINAL_CONTEXT_TOP_K",
+        "RERANKER_BATCH_SIZE",
         mode="before",
     )
     @classmethod
@@ -460,7 +485,10 @@ class Settings(BaseSettings):
             )
 
         if self.APP_ENV == "production" and (
-            self.EMBEDDING_PROVIDER == "mock" or self.LLM_PROVIDER == "mock"
+            self.EMBEDDING_PROVIDER == "mock"
+            or self.LLM_PROVIDER == "mock"
+            or self.RERANKER_PROVIDER == "mock"
+            or self.PARSER_PROVIDER == "mock"
         ):
             raise ValueError("Mock providers must not be configured when APP_ENV is 'production'.")
 

@@ -29,6 +29,7 @@ from studyreg.models import (
     AuditActorType,
     AuditOutcome,
     GlobalRole,
+    IngestionJob,
     Institution,
     MembershipStatus,
     ProgramMembershipRole,
@@ -36,6 +37,7 @@ from studyreg.models import (
     Regulation,
     RegulationVersion,
     SecurityAuditLog,
+    SourceDocument,
     StudyProgram,
     User,
     UserProgramMembership,
@@ -518,6 +520,13 @@ def test_me_and_programs_routes_enforce_auth_and_hide_sensitive_fields(
         assert client.get("/api/v1/me").status_code == 401
         assert client.get("/api/v1/programs").status_code == 401
         assert client.get(f"/api/v1/programs/{prog_active_id}").status_code == 401
+        assert client.get(f"/api/v1/programs/{prog_active_id}/regulations").status_code == 401
+        assert (
+            client.get(
+                f"/api/v1/programs/{prog_active_id}/documents/{uuid.uuid4()}/status"
+            ).status_code
+            == 401
+        )
         # ADMIN_API_TOKEN is also rejected on /me and /admin/audit-logs
         headers = {"Authorization": "Bearer unit-bootstrap-breakglass-token"}
         assert client.get("/api/v1/me", headers=headers).status_code == 401
@@ -544,6 +553,13 @@ def test_me_and_programs_routes_enforce_auth_and_hide_sensitive_fields(
 
         assert client.get(f"/api/v1/programs/{prog_active_id}").status_code == 200
         assert client.get(f"/api/v1/programs/{prog_other_id}").status_code == 403
+        assert client.get(f"/api/v1/programs/{prog_other_id}/regulations").status_code == 403
+        assert (
+            client.get(
+                f"/api/v1/programs/{prog_other_id}/documents/{uuid.uuid4()}/status"
+            ).status_code
+            == 403
+        )
         assert client.get("/api/v1/admin/institutions").status_code == 403
         assert client.get("/api/v1/admin/programs").status_code == 403
         assert client.get("/api/v1/admin/audit-logs").status_code == 403
@@ -1115,3 +1131,190 @@ def test_audit_privilege_migration_resolves_custom_runtime_role_safely(
             )
     finally:
         get_settings.cache_clear()
+
+
+def test_program_catalog_filters_regulations_by_visibility(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Program catalog returns only retrievable regulations allowed by the caller's role."""
+    program_id = uuid.uuid4()
+    institution_id = uuid.uuid4()
+    student = _human_member(program_id=program_id, institution_id=institution_id)
+    now = datetime.now(UTC)
+
+    def _regulation(regulation_id: uuid.UUID, visibility: str):
+        return SimpleNamespace(
+            id=regulation_id,
+            title=f"{visibility} regulation",
+            regulation_code=None,
+            description=None,
+            applicability_scope="program_specific",
+            visibility=visibility,
+            created_at=now,
+            updated_at=now,
+        )
+
+    public_reg = _regulation(uuid.uuid4(), "public")
+    member_reg = _regulation(uuid.uuid4(), "program_members")
+    staff_reg = _regulation(uuid.uuid4(), "staff_only")
+
+    class _CatalogService:
+        def list_online_retrievable_regulations(self, _session: Any, **kwargs: Any):
+            assert set(kwargs["visibility_levels"]) == {"public", "program_members"}
+            return [
+                regulation
+                for regulation in (public_reg, member_reg, staff_reg)
+                if regulation.visibility in kwargs["visibility_levels"]
+            ]
+
+    app = _build_api_app(monkeypatch, tmp_path, principal=student)
+    app.dependency_overrides[get_db_session] = lambda: _DummySession()
+    app.dependency_overrides[get_program_admin_service] = lambda: _CatalogService()
+
+    with TestClient(app) as client:
+        response = client.get(f"/api/v1/programs/{program_id}/regulations")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["study_program_id"] == str(program_id)
+    assert payload["total"] == 2
+    assert {item["id"] for item in payload["items"]} == {
+        str(public_reg.id),
+        str(member_reg.id),
+    }
+    assert "staff regulation" not in response.text
+
+
+def test_program_document_status_checks_scope_and_returns_only_safe_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Document status is program/visibility scoped and excludes storage/worker internals."""
+    program_id = uuid.uuid4()
+    institution_id = uuid.uuid4()
+    regulation_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    document_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    student = _human_member(program_id=program_id, institution_id=institution_id)
+
+    institution = Institution(
+        id=institution_id,
+        name="Catalog Test University",
+        is_active=True,
+        corpus_fingerprint="1" * 64,
+        created_at=now,
+        updated_at=now,
+    )
+    program = StudyProgram(
+        id=program_id,
+        institution_id=institution_id,
+        program_code="CATALOG-1",
+        title="Catalog Test Program",
+        degree_type="master",
+        default_language="en",
+        is_active=True,
+        corpus_fingerprint="2" * 64,
+        created_at=now,
+        updated_at=now,
+    )
+    regulation = Regulation(
+        id=regulation_id,
+        institution_id=institution_id,
+        title="Examination Regulations",
+        applicability_scope="program_specific",
+        visibility="program_members",
+        created_at=now,
+        updated_at=now,
+    )
+    version = RegulationVersion(
+        id=version_id,
+        regulation_id=regulation_id,
+        version_label="2026",
+        valid_from=now.date(),
+        is_current=True,
+        created_at=now,
+        updated_at=now,
+    )
+    document = SourceDocument(
+        id=document_id,
+        regulation_version_id=version_id,
+        language="en",
+        document_type="original",
+        original_filename="regulations.pdf",
+        storage_key="documents/catalog-test/regulations.pdf",
+        sha256_checksum="a" * 64,
+        processing_status="processing",
+        created_at=now,
+        updated_at=now,
+    )
+    link = ProgramRegulationApplicability(
+        id=uuid.uuid4(),
+        study_program_id=program_id,
+        regulation_id=regulation_id,
+        institution_id=institution_id,
+        regulation_applicability_scope="program_specific",
+        effective_from=now.date(),
+        created_at=now,
+        updated_at=now,
+    )
+    job = IngestionJob(
+        id=job_id,
+        source_document_id=document_id,
+        job_type="initial_ingestion",
+        status="processing",
+        attempt_number=2,
+        worker_id="internal-worker-id",
+        created_at=now,
+        updated_at=now,
+    )
+
+    class _StatusSession:
+        def __init__(self, *, visible: str = "program_members") -> None:
+            regulation.visibility = visible
+            self.records = {
+                (StudyProgram, program_id): program,
+                (Institution, institution_id): institution,
+                (SourceDocument, document_id): document,
+                (RegulationVersion, version_id): version,
+                (Regulation, regulation_id): regulation,
+            }
+            self.scalar_results = [link, job]
+
+        def get(self, model: type, record_id: uuid.UUID):
+            return self.records.get((model, record_id))
+
+        def scalar(self, _statement: Any):
+            return self.scalar_results.pop(0)
+
+    app = _build_api_app(monkeypatch, tmp_path, principal=student)
+    visible_session = _StatusSession()
+    app.dependency_overrides[get_db_session] = lambda: visible_session
+
+    with TestClient(app) as client:
+        response = client.get(f"/api/v1/programs/{program_id}/documents/{document_id}/status")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["processing_status"] == "processing"
+    assert payload["latest_job"]["status"] == "processing"
+    assert payload["latest_job"]["attempt_number"] == 2
+    assert "worker_id" not in response.text
+    assert "storage_key" not in response.text
+    assert "sanitized_error_message" not in response.text
+
+    unrelated_session = _StatusSession()
+    unrelated_session.scalar_results[0] = None
+    unrelated_app = _build_api_app(monkeypatch, tmp_path, principal=student)
+    unrelated_app.dependency_overrides[get_db_session] = lambda: unrelated_session
+    with TestClient(unrelated_app) as client:
+        unrelated = client.get(f"/api/v1/programs/{program_id}/documents/{document_id}/status")
+    assert unrelated.status_code == 404
+
+    hidden_app = _build_api_app(monkeypatch, tmp_path, principal=student)
+    hidden_app.dependency_overrides[get_db_session] = lambda: _StatusSession(visible="staff_only")
+    with TestClient(hidden_app) as client:
+        denied = client.get(f"/api/v1/programs/{program_id}/documents/{document_id}/status")
+    assert denied.status_code == 403

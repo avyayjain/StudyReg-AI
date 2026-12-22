@@ -600,6 +600,22 @@ def test_applicability_cardinality_lifecycle_fingerprints_and_retrieval_postgres
             assert {r.id for r in online_2026} == {reg_ps_live.id, reg_iw_a.id}
             assert reg_iw_b.id not in {r.id for r in online_2026}
 
+            # Visibility levels are applied in SQL before regulation rows are returned.
+            online_public_only = service.list_online_retrievable_regulations(
+                session,
+                study_program_id=prog_a1.id,
+                as_of_date=date(2026, 6, 1),
+                visibility_levels=("public",),
+            )
+            assert online_public_only == []
+            online_members_only = service.list_online_retrievable_regulations(
+                session,
+                study_program_id=prog_a1.id,
+                as_of_date=date(2026, 6, 1),
+                visibility_levels=("program_members",),
+            )
+            assert {r.id for r in online_members_only} == {reg_ps_live.id, reg_iw_a.id}
+
             # On 2027-02-01, reg_shared_live enters prog_a1 retrieval cleanly!
             online_2027 = service.list_online_retrievable_regulations(
                 session,

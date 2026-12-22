@@ -177,7 +177,7 @@ Measured metrics across exact-identifier (`§`, module code), German, English, a
 
 ### 4.5 Pre- & Post-Generation Abstention, Outbound PII & Degraded Preview Awareness
 
-1. **Pre- & Post-Generation Abstention Gates:** Missing/low-score matches skip `LLMClient.generate()` and return structured abstention; zero-citation substantive claims downgrade to abstention after `[Cx]` verification.
+1. **Pre- & Post-Generation Abstention Gates (Implemented in Phase 1E-F):** `QuestionAnsweringService` and `EvidenceContextBuilder` (`src/studyreg/qa/`) enforce pre-generation abstention on empty/insufficient or conflicting evidence (`detect_evidence_conflict`) and retrieval failures, treat retrieved chunks as untrusted data (`neutralize_untrusted_chunk`), and downgrade zero-citation, malformed, or invented-citation outputs to safe abstention (`abstained=True`, `citations=[]`) behind `POST /api/v1/programs/{program_id}/qa`.
 2. **Outbound Boundary:** External `LLMClient` adapters (`eu_api`) transform `LLMGenerationRequest` through `prepare_outbound_llm_request()`, scrubbing student `user` turns while preserving official `<regulation_context>` verbatim.
 3. **Degraded Preview Awareness:** Committed `'degraded'` documents remain searchable (`active_ingestion_job_id IS NOT NULL`), while citations accurately report `page_preview_available = false` if PNG verification fails.
 4. **Phase 2B LangGraph Upgrade:** Multi-hop cross-reference resolution across `institution_wide` APO + `program_specific` FPO + *Änderungssatzungen* swaps cleanly behind the orchestration boundary without changing cache scope keys or API contracts.

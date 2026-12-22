@@ -33,6 +33,7 @@ class ReconstructedParagraph:
     paragraph_number: str | None
     display_order: int
     text: str
+    bounding_box: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +192,15 @@ def reconstruct_document(
                 if not block.text.strip():
                     continue
                 paragraph_key = f"{source_document_id}:paragraph:{block.block_id}"
+                coord_sys = extraction.extraction_configuration.coordinate_system.value
+                bbox_dict = (
+                    {
+                        **block.bounding_box.model_dump(),
+                        "coordinate_system": coord_sys,
+                    }
+                    if block.bounding_box is not None
+                    else None
+                )
                 paragraphs.append(
                     ReconstructedParagraph(
                         id=_stable_uuid(source_document_id, "paragraph", paragraph_key),
@@ -200,6 +210,7 @@ def reconstruct_document(
                         paragraph_number=block.parent_section_id,
                         display_order=block.reading_order_index,
                         text=block.text,
+                        bounding_box=bbox_dict,
                     )
                 )
 

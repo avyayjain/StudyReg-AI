@@ -5,12 +5,14 @@ from __future__ import annotations
 from studyreg.providers.document_parser.base import DocumentParserProvider
 from studyreg.providers.document_parser.exceptions import DocumentParserConfigurationError
 from studyreg.providers.document_parser.mock import MockDocumentParserProvider
+from studyreg.providers.document_parser.pdfplumber_tesseract import PdfPlumberTesseractParser
 
 
 def create_document_parser_provider(
     provider_name: str,
     *,
     app_environment: str | None = None,
+    tesseract_cmd: str | None = None,
 ) -> DocumentParserProvider:
     """Create a named parser provider without a mock fallback."""
 
@@ -27,6 +29,8 @@ def create_document_parser_provider(
 
     normalized = provider_name.strip().lower()
     environment = app_environment.strip().lower()
+    if normalized in {"pdfplumber_tesseract", "pdfplumber"}:
+        return PdfPlumberTesseractParser(tesseract_cmd=tesseract_cmd)
     if normalized == "mock":
         if environment == "test":
             return MockDocumentParserProvider()

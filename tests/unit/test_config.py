@@ -61,7 +61,71 @@ def test_valid_development_configuration(tmp_path: Path) -> None:
     assert settings.BM25_TOP_K == 30
     assert settings.VECTOR_TOP_K == 30
     assert settings.RRF_K == 60
+    assert settings.RERANKER_PROVIDER == "local"
+    assert settings.RERANKER_MODEL == "BAAI/bge-reranker-v2-m3"
+    assert settings.RERANKER_DEVICE == "cpu"
+    assert settings.RERANK_CANDIDATE_LIMIT == 25
+    assert settings.FINAL_CONTEXT_TOP_K == 6
+    assert settings.RERANKER_TIMEOUT_SECONDS == 2.0
+    assert settings.RERANKER_BATCH_SIZE == 8
     assert not (tmp_path / "data").exists()
+
+
+def test_production_mock_reranker_rejected() -> None:
+    """Production mode must reject RERANKER_PROVIDER='mock'."""
+    with pytest.raises(ValidationError, match="Mock providers must not be configured"):
+        Settings(
+            **_base_dev_kwargs(
+                APP_ENV="production",
+                DEBUG=False,
+                SECRET_KEY=PROD_SECRET,
+                DATABASE_PASS=PROD_APP_PASS,
+                MIGRATION_PASS=PROD_MIG_PASS,
+                RERANKER_PROVIDER="mock",
+            )
+        )
+
+
+@pytest.mark.parametrize("provider", ["local", "disabled"])
+def test_production_allowed_reranker_providers(provider: str) -> None:
+    """Production mode allows local and disabled reranker providers."""
+    settings = Settings(
+        **_base_dev_kwargs(
+            APP_ENV="production",
+            DEBUG=False,
+            SECRET_KEY=PROD_SECRET,
+            DATABASE_PASS=PROD_APP_PASS,
+            MIGRATION_PASS=PROD_MIG_PASS,
+            OIDC_ISSUER_URL="https://idp.studyreg.example",
+            OIDC_AUDIENCE="studyreg-api",
+            RERANKER_PROVIDER=provider,
+        )
+    )
+    assert settings.RERANKER_PROVIDER == provider
+
+
+@pytest.mark.parametrize(
+    "field_name,bad_value",
+    [
+        ("RERANK_CANDIDATE_LIMIT", 0),
+        ("RERANK_CANDIDATE_LIMIT", 41),
+        ("RERANK_CANDIDATE_LIMIT", True),
+        ("FINAL_CONTEXT_TOP_K", 0),
+        ("FINAL_CONTEXT_TOP_K", 21),
+        ("FINAL_CONTEXT_TOP_K", True),
+        ("RERANKER_BATCH_SIZE", 0),
+        ("RERANKER_BATCH_SIZE", 33),
+        ("RERANKER_BATCH_SIZE", True),
+        ("RERANKER_TIMEOUT_SECONDS", 0.0),
+        ("RERANKER_TIMEOUT_SECONDS", -1.0),
+        ("RERANKER_TIMEOUT_SECONDS", float("nan")),
+        ("RERANKER_TIMEOUT_SECONDS", True),
+    ],
+)
+def test_invalid_reranker_limits_rejected(field_name: str, bad_value: object) -> None:
+    """Reranker limits and timeouts must enforce ADR/design bounds."""
+    with pytest.raises(ValidationError):
+        Settings(**_base_dev_kwargs(**{field_name: bad_value}))
 
 
 @pytest.mark.parametrize("bad_rrf_k", [0, -1, 1, 59, 61, 1000, 1001, True, False])

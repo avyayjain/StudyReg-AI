@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import date
 
 from sqlalchemy import delete, exists, func, or_, select
@@ -271,6 +272,7 @@ class ProgramApplicabilityRepository:
         *,
         study_program_id: uuid.UUID,
         as_of_date: date,
+        visibility_levels: Sequence[str] | None = None,
     ) -> list[Regulation]:
         """Return regulations eligible for online retrieval on `as_of_date`.
 
@@ -281,6 +283,7 @@ class ProgramApplicabilityRepository:
           'degraded') AND active_ingestion_job_id IS NOT NULL`)
         - Same-institution 3-way applicability (`program_specific` / `shared` links
           satisfying explicit `as_of_date` bounds, OR same-institution `institution_wide`)
+        - Optional caller visibility levels are applied in SQL before rows are materialized.
         """
         contributing_doc_exists = exists().where(
             RegulationVersion.regulation_id == Regulation.id,
@@ -302,6 +305,9 @@ class ProgramApplicabilityRepository:
                 ProgramRegulationApplicability.effective_to >= as_of_date,
             ),
         )
+        if visibility_levels is not None and not visibility_levels:
+            return []
+
         stmt = (
             select(Regulation)
             .join(Institution, Institution.id == Regulation.institution_id)
@@ -324,6 +330,8 @@ class ProgramApplicabilityRepository:
             )
             .order_by(Regulation.id.asc())
         )
+        if visibility_levels is not None:
+            stmt = stmt.where(Regulation.visibility.in_(tuple(visibility_levels)))
         return list(session.scalars(stmt).all())
 
     def list_program_contributing_corpus_entries(

@@ -80,6 +80,22 @@ def chunk_reconstructed_document(
     records: list[ChunkRecord] = []
     sources: list[tuple[str, str, str, str | None, int, dict[str, object]]] = []
     for paragraph in reconstructed.paragraphs:
+        visual_regions: list[dict[str, object]] = []
+        if paragraph.bounding_box is not None:
+            visual_regions.append(
+                {
+                    "page_number": paragraph.page_number,
+                    "element_type": "paragraph",
+                    "element_id": str(paragraph.id),
+                    "coordinate_system": paragraph.bounding_box.get(
+                        "coordinate_system", "pdf_points_top_left"
+                    ),
+                    "x0": paragraph.bounding_box["x0"],
+                    "y0": paragraph.bounding_box["y0"],
+                    "x1": paragraph.bounding_box["x1"],
+                    "y1": paragraph.bounding_box["y1"],
+                }
+            )
         sources.append(
             (
                 "paragraph",
@@ -90,10 +106,26 @@ def chunk_reconstructed_document(
                 {
                     "source_kind": "paragraph",
                     "source_element_id": str(paragraph.id),
+                    "visual_regions": visual_regions,
                 },
             )
         )
     for table in reconstructed.tables:
+        table_regions: list[dict[str, object]] = []
+        raw_bbox = table.extraction_metadata.get("bounding_box")
+        if isinstance(raw_bbox, dict) and {"x0", "y0", "x1", "y1"} <= raw_bbox.keys():
+            table_regions.append(
+                {
+                    "page_number": table.page_number,
+                    "element_type": "table",
+                    "element_id": str(table.id),
+                    "coordinate_system": raw_bbox.get("coordinate_system", "pdf_points_top_left"),
+                    "x0": raw_bbox["x0"],
+                    "y0": raw_bbox["y0"],
+                    "x1": raw_bbox["x1"],
+                    "y1": raw_bbox["y1"],
+                }
+            )
         sources.append(
             (
                 "table",
@@ -105,6 +137,7 @@ def chunk_reconstructed_document(
                     "source_kind": "table",
                     "source_element_id": str(table.id),
                     "table_caption": table.caption,
+                    "visual_regions": table_regions,
                 },
             )
         )

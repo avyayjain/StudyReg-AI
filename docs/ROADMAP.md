@@ -13,8 +13,11 @@ flowchart LR
     P0["Phase 0-1B: DB, Storage, Upload, Worker Loop & Reconciler (Done)"] --> P1C["Phase 1C: Platform Architecture & ADRs (Current Doc Revision)"]
     P1C --> P1D["Phase 1D: StudyProgram Data Model, RBAC/OIDC Auth & Audit"]
     P1D --> P1E["Phase 1E: PDF Extractors (Docling Gate), Hybrid Search & Grounded Q&A API"]
-    P1E --> P1F["Phase 1F: React Multi-Program UI & MVP E2E Gate"]
-    P1F --> P2A["Phase 2A: RedisVL Semantic Cache & Cache Paraphrase Eval Gate"]
+    P1E --> P1F["Phase 1F: Backend API Readiness"]
+    P1F --> P1G["Phase 1G: React + TypeScript + Vite Foundation"]
+    P1G --> P1H["Phase 1H: Student-Facing MVP"]
+    P1H --> P1I["Phase 1I: Integration & Release Validation"]
+    P1I --> P2A["Phase 2A: RedisVL Semantic Cache & Cache Paraphrase Eval Gate"]
     P2A --> P2B["Phase 2B: LangGraph Multi-Hop Amendments & BBox Citations"]
     P2B --> S2["Scalability Stage 2-3: S3 Storage, PgBouncer, Read Replicas & VLM"]
 ```
@@ -84,13 +87,14 @@ flowchart LR
 
 **Dependencies:** Requires Phase 1D (`StudyProgram` applicability + visibility SQL scopes) + Phase 1E benchmark gates.
 
-### Phase 1E-B/C implementation status
+### Phase 1E implementation status
 
-- **Phase 1E-B implemented:** normalized parser contracts, deterministic mock parser, extraction outcomes and provenance validation.
-- **Phase 1E-C mock-driven ingestion implemented:** deterministic section/paragraph/table reconstruction, structure-aware chunking, derived-content repositories, mock embeddings, and Transaction C persistence hooks are implemented and covered by unit/PostgreSQL tests.
-- **Production parser adapter blocked:** PyMuPDF/Docling dependencies are not installed and licensing approval is unresolved.
-- **Real multilingual E5 adapter blocked:** `sentence-transformers`/model weights are unavailable locally; the local adapter fails explicitly without downloading and the mock provider remains test-only.
-- **Hybrid retrieval and Q&A remain deferred:** RRF, reranking, semantic cache and question answering are not part of this implementation.
+- **Phase 1E-B/C implemented:** normalized parser contracts, deterministic mock parser, extraction outcomes/provenance validation, structure reconstruction, chunking, derived-content repositories, mock embeddings, and Transaction C persistence hooks.
+- **Phase 1E-D implemented:** scoped Okapi BM25 + pgvector retrieval, Reciprocal Rank Fusion (`RRF_K=60`), deterministic ordering, and pre-ranking program/institution/version/visibility/source eligibility filters.
+- **Phase 1E-E implemented:** multilingual cross-encoder reranking protocol, local-only lazy adapter, bounded candidate/context configuration, provenance-preserving output validation, and explicit RRF fallback with warning telemetry.
+- **Phase 1E-F implemented:** protected program-scoped cited Q&A API, untrusted evidence framing, bounded evidence context, verified citations, and safe abstention.
+- **Runtime gates still open:** production PDF parser licensing/dependency decision; real E5, cross-encoder, and LLM inference benchmarks; golden-dataset retrieval/faithfulness evaluation. No model or binary downloads are authorized by this roadmap update.
+- **Semantic response caching remains deferred** to Phase 2A.
 
 1. **Docling Feasibility Gate & `DocumentParserProvider`:**
    - Reproducibly benchmark Docling vs. **PyMuPDF (`fitz`) + Tesseract (`deu+eng`)** fallback (peak RAM inside 16 GB, disk footprint inside 10 GB, 80-page runtime `<= 180s`, *Studienverlaufsplan* table accuracy).
@@ -102,23 +106,48 @@ flowchart LR
    - Enforce pre-filtering on all paths (`study_program_id`, `institution_id`, `regulation_version_id` / `is_current`, caller visibility, `degraded` valid-corpus handling) and configurable candidate/context limits (`BM25_TOP_K`, `VECTOR_TOP_K`, `RRF_K`, `RERANK_CANDIDATE_LIMIT`, `FINAL_CONTEXT_TOP_K`).
    - Run the reproducible 4-system bilingual DE/EN retrieval evaluation (**BM25 only** vs. **Vector only** vs. **Hybrid RRF** vs. **Hybrid RRF + Multilingual Cross-Encoder Reranker**) measuring **Recall@K**, **Precision@K**, **MRR**, **nDCG@K**, **latency**, and **RAM/VRAM/disk resource consumption**, alongside `pgvector` HNSW tuning and Scoped BM25 vs. Dockerized ParadeDB `pg_search` verification; verify **100% cross-program isolation**.
 3. **Q&A, Citations & Controlled Preview Endpoints:**
-   - Implement `GET /api/v1/versions/{id}/documents`, `GET /api/v1/documents/{id}/pages/{page}/preview`, `POST /api/v1/query`, `GET /api/v1/citations/{chunk_id}`, `POST /api/v1/feedback`, and admin job diagnostics routes with strict authorization checks.
+   - The protected cited Q&A route `POST /api/v1/programs/{program_id}/qa` is implemented in Phase 1E-F. Remaining work includes `GET /api/v1/versions/{id}/documents`, controlled page previews, `GET /api/v1/citations/{chunk_id}`, `POST /api/v1/feedback`, and admin job diagnostics routes with strict authorization checks.
 4. **Exit Criteria:** Golden Dataset and 4-system retrieval evaluation gates pass (Faithfulness ≥ 95%, Citation Match ≥ 92%, Recall@5 ≥ 88%, measurable Precision@K / MRR / nDCG@K and resource targets met by Hybrid RRF + Cross-Encoder Reranker, Safe Abstention ≥ 95%, Cross-Program Leakage = 0%, reranker-unavailable RRF fallback verified).
 
 ---
 
-## 5. Phase 1F — React Multi-Program Frontend & MVP Pilot Gate
+## 5. Phase 1F — Backend API Readiness
 
-**Dependencies:** Requires Phase 1E typed OpenAPI endpoints.
+**Dependencies:** Requires Phase 1D authorization and Phase 1E ingestion/retrieval/Q&A contracts.
 
-- Build standalone **React + TypeScript + Vite + Tailwind CSS** SPA: OIDC sign-in flow, membership-scoped program selector, Q&A workspace, side-by-side citation & rendered PNG preview inspector, legal disclaimer, feedback capture, and Coordinator/Platform Admin management views.
-- Verify frontend unit tests + Playwright/REST integration flows + p95 latency ≤ 6.0s at 10 concurrent users.
+- Expose a program-scoped regulation catalog using the existing applicability service and SQL-side caller-visibility filtering.
+- Expose sanitized document-processing status, scoped by active program, same-institution applicability, and regulation visibility.
+- Keep the existing coordinator/platform-admin upload authorization unchanged; do not expose storage keys, original filenames, worker IDs, lease data, or internal exception text.
+- **Exit Criteria:** Unit and PostgreSQL tests cover `401`/`403`/`404`, role/visibility filtering, cross-program and cross-institution isolation, and safe response fields. API contracts are documented and OpenAPI routes are registered.
 
----
+## 6. Phase 1G — React + TypeScript + Vite Foundation
 
-## 6. Phase 2A — Optional RedisVL Semantic Cache & Observability Hardening
+**Dependencies:** Requires Phase 1F API contracts.
 
-**Dependencies:** Requires Phase 1E `SemanticCacheProvider` port + Phase 1F Golden Q&A baseline.
+- Establish React + TypeScript + Vite with Tailwind CSS, typed API client, environment configuration, test setup (Vitest + React Testing Library), and authentication-aware routing.
+- Preserve the existing Python 3.11 environment; frontend npm dependencies are managed separately.
+- **Exit Criteria:** Reproducible frontend install/build/test commands, API connectivity configuration, and a minimal authenticated application shell.
+
+## 7. Phase 1H — Student-Facing MVP
+
+- Build the membership-scoped program selector, regulation catalog, bilingual German/English Q&A workspace, verified citations, safe abstention/error states, and upload/processing status surfaces for authorized coordinators.
+- Keep page-preview rendering and admin-management UI within the already defined authorization boundaries.
+- **Exit Criteria:** Core student and coordinator journeys work against the protected backend APIs with no cross-program or visibility leakage.
+
+## 8. Phase 1I — Integration & Release Validation
+
+- Validate API/frontend integration, authentication and authorization boundaries, responsive layouts, keyboard accessibility, production build, and deployment configuration.
+- Run end-to-end flows for sign-in, program selection, regulation browsing, Q&A/citations, and document status polling.
+- **Exit Criteria:** Full test suite and production build pass in the existing supported environment; release and rollback instructions are documented.
+
+## 9. Phase 2A — Production Document Ingestion, Real RAG Activation & Optional RedisVL Semantic Cache
+
+- **Production Document Ingestion & Real RAG Activation (Implemented):**
+  - Implemented `PdfPlumberTesseractParser` (`pdfplumber` + `pypdfium2` + `pytesseract` `deu+eng`) behind `DocumentParserProvider` (`PARSER_PROVIDER=pdfplumber_tesseract|pdfplumber|mock`, `OCR_MODE=auto|never|always`, `TESSERACT_CMD`).
+  - Implemented `IngestionDocumentProcessor` and `create_ingestion_processor(settings)` wiring real PDF parsing, OCR, reconstruction, chunking, embeddings, and 150 DPI PNG preview promotion into `SingleJobExecutor` / `IngestionWorker` (with `session.flush()` before derived-content persistence in Transaction C).
+  - Connected `ProgramsPage` frontend document status inspection with live polling while `pending`/`processing`.
+
+**Semantic Cache Sub-Stage (Planned — Optional RedisVL Semantic Cache):** Requires Phase 1E `SemanticCacheProvider` port + Phase 1F Golden Q&A baseline.
 
 - Add `RedisSemanticCacheAdapter` using `redisvl.extensions.cache.llm.SemanticCache` + Redis Stack Docker service (`maxmemory`, `volatile-ttl`), reusing the single `EmbeddingProvider` vector without loading a second vectorizer model.
 - Enforce metadata filter tags (`program_id`, `effective_scope_hash`, `permission_scope_hash`, `language`, `corpus_fingerprint`, model/prompt versions), PII/sensitive exclusions, instant `corpus_fingerprint` invalidation on ingestion/version changes, and fail-open degradation.
@@ -126,16 +155,17 @@ flowchart LR
 
 ---
 
-## 7. Phase 2B — LangGraph Multi-Regulation Reasoning & Visual Citations
+## 10. Phase 2B — Bounded Multi-Regulation Reasoning, Cross-Reference Intelligence & Visual Citations
 
-**Dependencies:** Requires Phase 1E/2A stable baseline.
+**Status:** Implemented (Alembic migration `2b01a1b2c3d4` created; pending user approval to apply to live DB).
 
-- Introduce **LangChain + LangGraph** behind the orchestration boundary for multi-hop cross-reference resolution across `institution_wide` APO + `program_specific` FPO + *Änderungssatzungen* (*Übergangsbestimmungen*).
-- Add bounding-box (`bbox`) coordinate storage for cited PDF page highlights and admin evaluation/cache-analytics views in React.
+- **Cross-Reference Intelligence (`src/studyreg/crossref/`, `RegulationCrossReference`):** Deterministic German/English extraction (`§`, `Artikel`, `Anlage`, `Section`, `Article`, `Appendix`, `AMENDS`/`SUPERSEDES`/`REPEALS`/`TRANSITIONAL_RULE_FOR`), same-institution target resolution, and typed graph persistence (`CrossReferenceRepository`, `CrossReferenceService`).
+- **Bounded Multi-Regulation Reasoning (`CrossReferenceOrchestrator`):** Pure-Python deterministic state-machine traversal (`max_hops=2`, `max_references_per_hop=5`, `max_graph_nodes=15`), cycle detection, mandatory per-hop authorization/applicability/effective-date enforcement, and conflict/amendment detection integrated into `QuestionAnsweringService`.
+- **Visual Citations (`GET /api/v1/citations/{chunk_id}`, `GET .../pages/{page_number}/preview`, `VisualCitationViewer`):** Persisted `PDF_POINTS_TOP_LEFT` bounding boxes for paragraphs and tables (`Chunk.chunk_metadata["visual_regions"]`) and page dimensions/rotation (`DocumentPage.extraction_metadata`), served via protected endpoints and rendered with responsive SVG overlays in React.
 
 ---
 
-## 8. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
+## 11. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
 
 | Scalability Stage | Trigger Condition | Key Architecture Deliverables |
 | :--- | :--- | :--- |

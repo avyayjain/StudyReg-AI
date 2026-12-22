@@ -231,6 +231,10 @@ class SingleJobExecutor:
         except Exception:
             if heartbeat is not None:
                 heartbeat.stop()
+            logger.exception(
+                "Unexpected worker failure during document processing",
+                extra={"job_id": str(context.job_id)},
+            )
             return self._handle_failure_after_claim(
                 context,
                 ProcessorExecutionError(
@@ -590,6 +594,7 @@ class SingleJobExecutor:
                         result=result,
                         checksum_by_page=checksum_by_page,
                     )
+                    session.flush()
                     self._insert_derived_content(
                         session,
                         source_document_id=doc.id,
@@ -615,6 +620,7 @@ class SingleJobExecutor:
                         result=result,
                         checksum_by_page=checksum_by_page,
                     )
+                    session.flush()
                     self._insert_derived_content(
                         session,
                         source_document_id=doc.id,

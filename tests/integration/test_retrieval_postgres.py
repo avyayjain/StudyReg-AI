@@ -26,7 +26,9 @@ from studyreg.models import (
     SourceDocument,
     StudyProgram,
 )
+from studyreg.retrieval.hybrid import HybridRetriever
 from studyreg.retrieval.lexical.scoped_python import ScopedPythonBM25Retriever
+from studyreg.retrieval.rerank.mock import MockCrossEncoderReranker
 from studyreg.retrieval.schemas import RetrievalScope
 from studyreg.retrieval.vector.pgvector import PgvectorRetriever
 
@@ -267,6 +269,36 @@ def test_bm25_and_vector_respect_program_institution_visibility_and_version(tmp_
         assert ids["chunk_b"] not in {item.chunk_id for item in bm25_results}
         assert ids["chunk_a"] in {item.chunk_id for item in vector_results}
         assert ids["chunk_b"] not in {item.chunk_id for item in vector_results}
+
+        hybrid = HybridRetriever(
+            bm25_retriever=bm25,
+            vector_retriever=vector,
+            reranker=MockCrossEncoderReranker(),
+        )
+        hybrid_disabled = HybridRetriever(
+            bm25_retriever=bm25,
+            vector_retriever=vector,
+            reranker=None,
+        )
+        with db_session(factory) as session:
+            reranked_res = hybrid.retrieve(
+                session,
+                query="Wiederholungsprüfung",
+                query_vector=[1.0] + [0.0] * 383,
+                scope=scope_a,
+            )
+            fallback_res = hybrid_disabled.retrieve(
+                session,
+                query="Wiederholungsprüfung",
+                query_vector=[1.0] + [0.0] * 383,
+                scope=scope_a,
+            )
+
+        assert reranked_res.reranked is True
+        assert [c.chunk_id for c in reranked_res.candidates] == [ids["chunk_a"]]
+        assert fallback_res.reranked is False
+        assert fallback_res.fallback_reason == "reranker_disabled"
+        assert [c.chunk_id for c in fallback_res.candidates] == [ids["chunk_a"]]
     finally:
         with db_session(factory) as session:
             session.execute(

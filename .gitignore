@@ -24,6 +24,8 @@ htmlcov/
 # --- Build & Distribution Artifacts -------------------------------------------
 build/
 dist/
+node_modules/
+.vite/
 *.egg-info/
 .eggs/
 *.whl

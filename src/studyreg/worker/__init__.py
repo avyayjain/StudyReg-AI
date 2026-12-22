@@ -20,10 +20,12 @@ from studyreg.worker.preconditions import validate_job_document_preconditions
 from studyreg.worker.processor import (
     DerivedPageRecord,
     DocumentProcessor,
+    IngestionDocumentProcessor,
     MockDocumentProcessor,
     NoOpPlaceholderProcessor,
     ProcessorExecutionResult,
     StagedPageSpec,
+    create_ingestion_processor,
 )
 from studyreg.worker.reconciliation import ReconciliationReport, ReconciliationService
 from studyreg.worker.retry import RetryAllocationService
@@ -39,6 +41,7 @@ __all__ = [
     "ContentionBackoffTracker",
     "DerivedPageRecord",
     "DocumentProcessor",
+    "IngestionDocumentProcessor",
     "IngestionWorker",
     "InvalidJobDocumentStateError",
     "JobExecutionContext",
@@ -60,6 +63,7 @@ __all__ = [
     "StagedPageSpec",
     "WorkerCycleResult",
     "WorkerError",
+    "create_ingestion_processor",
     "default_worker_id",
     "is_retryable_error_code",
     "validate_job_document_preconditions",

@@ -1,7 +1,7 @@
 # StudyReg AI — REST API Design & Planned Contracts
 
 - **Document Status:** Revised v2.0 (Phase 1C Multi-Program, RBAC & Semantic Cache Contracts)
-- **Implementation Status:** Currently implemented routes are `GET /health/live`, `GET /health/ready` (`src/studyreg/api/routes/health.py`), and `POST /api/v1/admin/documents/upload` (`src/studyreg/api/routes/documents.py`). All multi-program, OIDC auth, catalog, Q&A, citation, and page preview `/api/v1/*` contracts below are **planned blueprints** staged across **Phase 1D–2A**.
+- **Implementation Status:** Implemented routes include `GET /health/live`, `GET /health/ready`, `GET /api/v1/me`, `GET /api/v1/programs*`, `GET /api/v1/programs/{program_id}/regulations`, `GET /api/v1/programs/{program_id}/documents/{document_id}/status`, `POST /api/v1/programs/{program_id}/qa`, platform-admin membership/audit/catalog routes, and `POST /api/v1/admin/documents/upload`. Citation lookup, page previews, and feedback remain planned.
 - **API Consumer:** Standalone React + TypeScript + Vite + Tailwind CSS SPA (future authorized API clients optional).
 
 ---
@@ -32,11 +32,11 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 | Group | Base Path | Auth & RBAC Requirement | Status |
 | :--- | :--- | :--- | :--- |
 | **Health & Readiness** | `/health/*` | Public (`503` if mandatory PG fails; optional Redis status reported non-fatally) | **Implemented** |
-| **Current Principal & Programs** | `/api/v1/me`, `/api/v1/programs*` | **Login-required (`401` if unauthenticated)**; `/api/v1/programs` scoped by active memberships/admin role; `/api/v1/programs/{program_id}` enforces `require_program_access` | **Implemented (Phase 1D-D)** |
-| **Regulations & Versions** | `/api/v1/regulations*`, `/api/v1/versions*` | Program/visibility-scoped read (authenticated default); Coordinator (assigned) or Platform Admin write | Planned (Phase 1E) |
-| **Documents & Page Previews** | `/api/v1/documents*`, `/api/v1/admin/documents/upload` | **Upload implemented (Phase 1D-D OIDC/RBAC cutover: Platform Admin or authorized Program Coordinator)**; read & PNG preview enforce auth & program/visibility AuthZ | **Partial (Upload Done)** |
+| **Current Principal & Programs** | `/api/v1/me`, `/api/v1/programs*` | **Login-required (`401` if unauthenticated)**; program list/detail scoped by active memberships/admin role | **Implemented (Phase 1D-D)** |
+| **Regulations & Versions** | `/api/v1/programs/{program_id}/regulations` | Program membership + SQL-filtered regulation visibility; only current, applicable regulations with retrievable committed documents | **Catalog read implemented (Phase 1F API readiness); admin writes remain planned** |
+| **Documents & Page Previews** | `/api/v1/programs/{program_id}/documents/{document_id}/status`, `/api/v1/admin/documents/upload`, `/api/v1/documents*` | Status read enforces program applicability and regulation visibility; upload remains Platform Admin or authorized Program Coordinator; page preview remains planned | **Partial (upload + status implemented)** |
 | **Platform & Coordinator Admin** | `/api/v1/admin/institutions`, `/api/v1/admin/programs*`, `/api/v1/admin/users*`, `/api/v1/admin/audit-logs` | `Platform Administrator` (`require_platform_admin`) for institution/program/membership/audit management | **Implemented (Phase 1D-D)** |
-| **Program-Aware Q&A, Citations & Feedback** | `/api/v1/query`, `/api/v1/citations/*`, `/api/v1/feedback` | **Login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`)** + authorized `study_program_id` + rate limit | Planned (Phase 1E) |
+| **Program-Aware Q&A, Citations & Feedback** | `POST /api/v1/programs/{program_id}/qa`, `/api/v1/citations/*`, `/api/v1/feedback` | Q&A requires authenticated program access and returns verified evidence citations with safe abstention; citation lookup and feedback remain planned | **Q&A implemented (Phase 1E-F); citation lookup and feedback planned** |
 
 ---
 
@@ -98,27 +98,40 @@ Global handlers (`src/studyreg/api/main.py`) return sanitized, predictable JSON 
 
 ---
 
-## 5. Program-Aware Q&A, Citations & Feedback (Planned Phase 1E–2A)
+## 4.5 Program Regulation Catalog & Document Processing Status (Implemented Phase 1F API Readiness)
 
-### 5.1 `POST /api/v1/query`
-- **Auth & Rate Limit:** **Login-required default (`AUTH_ALLOW_ANONYMOUS_PUBLIC=False`)** — requires verified Bearer JWT principal authorized for `study_program_id` (`401` if unauthenticated, `403` if unauthorized; anonymous guest access to `public` regulations requires explicit `AUTH_ALLOW_ANONYMOUS_PUBLIC=True`) + per-user/IP rate limit (`429`).
-- **Request (`QueryRequest`):**
-  - `study_program_id: UUID` *(required program context — no hardcoded default)*
-  - `question: str` (`3..2000` chars, non-blank)
-  - `regulation_version_id: UUID | None = None` *(optional specific historical cohort version within that program's applicable regulations; defaults to current active versions)*
-  - `language_preference: Literal["auto", "de", "en"] = "auto"`
-  - `conversation_history: list[ConversationTurn] = []` (`max_length=6`; disables semantic cache storage when non-empty)
-  - `bypass_cache: bool = False` *(optional for admin/verification use)*
-- **Response (`200 OK` — `QueryResponse`):**
-  - `query_id: UUID`
-  - `study_program_id: UUID`
-  - `answer: str`, `abstained: bool`, `abstention_reason: str | None`, `answer_language: Literal["de", "en"]`
-  - `cache_hit: bool` *(observability flag; false on miss/NoOp/fail-open)*
-  - `applied_regulations: list[AppliedRegulationScope]` *(shows which `program_specific`, `shared`, and `institution_wide` regulations were searched)*
-  - `citations: list[VerifiedCitation]` (`citation_tag`, `chunk_id`, `document_id`, `document_title`, `section_path`, `page_start`, `page_end`, `extraction_methods`, `verbatim_excerpt`, `page_image_url`, `page_preview_available`)
-  - `disclaimer: str`
-- **Errors:** `401`/`403` unauthorized program/visibility, `404` unknown program/version, `422` validation error, `429` rate limit, `503`/`504` DB or AI provider timeout/unavailable (never failing on Redis cache error).
+### `GET /api/v1/programs/{program_id}/regulations`
 
-### 5.2 `GET /api/v1/citations/{chunk_id}` & `POST /api/v1/feedback`
-- **`GET /api/v1/citations/{chunk_id}`:** Re-verifies caller's program/visibility permission over the chunk's `Regulation` before returning verbatim paragraphs, tables, and preview links (`403` on cross-program unauthorized probe).
-- **`POST /api/v1/feedback`:** Records PII-scrubbed feedback (`helpful`/`unhelpful`, category, comment) linked to `query_id` in PostgreSQL.
+- **Auth:** Authenticated human principal with active access to `program_id`; unauthenticated requests return `401`, unauthorized program access returns `403`.
+- **Scope:** Uses the existing `ProgramAdminService` / `ProgramApplicabilityRepository` eligibility query. The database query filters by active program and institution, current regulation version, committed retrievable source document, effective applicability date, and the exact visibility levels allowed for the caller. Students cannot receive `staff_only` or `admin_only` regulations; `admin_only` remains Platform Administrator-only.
+- **Response (`200 OK`):** `RegulationCatalogResponse` containing `study_program_id`, UTC `as_of_date`, `total`, and sanitized regulation items (`id`, `title`, `regulation_code`, `description`, `applicability_scope`, timestamps). Storage keys, source filenames, and internal job metadata are not returned.
+- **Empty catalog:** Returns `200 OK` with `items: []` and `total: 0` when no eligible visible regulations exist.
+
+### `GET /api/v1/programs/{program_id}/documents/{document_id}/status`
+
+- **Auth:** Authenticated human principal with active program access. The document must belong to a regulation in the same institution and be applicable to the requested program on the current UTC date; regulation visibility is checked before returning status.
+- **Response (`200 OK`):** `DocumentProcessingStatusResponse` with document/regulation/version IDs, language, document type, processing status, page count, timestamps, and a nullable latest-job summary (`id`, `status`, `job_type`, `attempt_number`, `started_at`, `completed_at`).
+- **Not exposed:** Storage keys, original filenames, worker IDs, lease/heartbeat data, raw exceptions, and sanitized internal error text are deliberately omitted.
+- **Errors:** `401` unauthenticated; `403` unauthorized program or visibility; `404` for missing, cross-program, cross-institution, or non-applicable documents.
+
+## 5. Program-Aware Q&A, Citations & Feedback
+
+### 5.1 `POST /api/v1/programs/{program_id}/qa` *(Implemented Phase 1E-F)*
+
+- **Auth:** Authenticated human principal with active access to `program_id`; `401` if unauthenticated and `403` if the caller lacks program access. The route rejects inactive/missing programs with `404`.
+- **Request (`QARequest`):**
+  - `question: str` (`3..2000` characters; non-blank)
+  - `regulation_version_id: UUID | None = None`
+  - `effective_on: date | None = None`
+- **Response (`200 OK` — `QAResponse`):**
+  - `status: "answered" | "abstained`
+  - `abstained: bool`, `abstention_reason: str | None`
+  - `answer: str`
+  - `citations: list[QACitationResponse]` with `chunk_id`, `source_document_id`, `regulation_id`, `regulation_version_id`, `section_id`, `page_start`, `page_end`, `language`, `excerpt`, `rrf_score`, and `rerank_score`
+  - `reranked: bool`, `retrieval_fallback_reason: str | None`, `provider_id: str | None`, `model_id: str | None`
+- **Safe abstention reasons:** `insufficient_evidence`, `conflicting_evidence`, `retrieval_failed`, `generation_unavailable`, `malformed_provider_output`, and `ungrounded_generation`. Citations are reconstructed from retrieved evidence, not trusted from generated model output.
+
+### 5.2 Citation lookup & feedback *(Planned)*
+
+- A future `GET /api/v1/citations/{chunk_id}` must re-verify the caller's program and regulation visibility permissions before returning any additional source material.
+- A future `POST /api/v1/feedback` will record PII-scrubbed feedback linked to a Q&A interaction.
