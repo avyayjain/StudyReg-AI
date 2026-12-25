@@ -14,6 +14,11 @@ from pathlib import Path
 from studyreg.config import get_settings
 from studyreg.db.session import db_session
 from studyreg.eval.corpus import load_corpus_registry
+from studyreg.eval.corpus_import import (
+    audit_dataset_readiness,
+    inspect_local_pdf_artifact,
+    load_source_mappings,
+)
 from studyreg.eval.dataset import load_golden_dataset
 from studyreg.eval.qa_runner import QAEvaluationRunner
 from studyreg.eval.readiness import inspect_runtime_readiness
@@ -256,6 +261,30 @@ def _cmd_validate_corpus(args: argparse.Namespace) -> int:
     return 0 if report.is_valid else 1
 
 
+def _cmd_inspect_pdf(args: argparse.Namespace) -> int:
+    try:
+        info = inspect_local_pdf_artifact(Path(args.path), corpus_root=Path(args.corpus_root))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"PDF inspection failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(asdict(info), indent=2))
+    return 0 if info.is_pdf_header_valid else 1
+
+
+def _cmd_audit_dataset(args: argparse.Namespace) -> int:
+    try:
+        dataset, fingerprint = load_golden_dataset(Path(args.dataset_dir))
+        mappings = load_source_mappings(Path(args.mappings)) if args.mappings else None
+        audit = audit_dataset_readiness(dataset, mappings=mappings, dev_ratio=args.dev_ratio)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Dataset readiness audit failed: {exc}", file=sys.stderr)
+        return 1
+    payload = asdict(audit)
+    payload["dataset_fingerprint"] = fingerprint
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     json_path, md_path = load_and_render_report(args.run_id, Path(args.output_dir))
     print(json.dumps({"run_id": args.run_id, "json": str(json_path), "md": str(md_path)}))
@@ -272,6 +301,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_corp = sub.add_parser("validate-corpus", help="Validate a corpus source registry offline.")
     p_corp.add_argument("--registry", required=True, help="Path to source registry JSON file.")
     p_corp.add_argument("--corpus-root", default=None, help="Root dir for local relative paths.")
+
+    p_pdf = sub.add_parser("inspect-pdf", help="Inspect a manually downloaded local PDF offline.")
+    p_pdf.add_argument("--path", required=True, help="Path to local PDF file.")
+    p_pdf.add_argument("--corpus-root", default="eval/corpus", help="Root corpus directory.")
+
+    p_aud = sub.add_parser("audit-dataset", help="Audit provenance tiers, mappings, and splits.")
+    p_aud.add_argument("--dataset-dir", required=True, help="Path to dataset dir or JSON file.")
+    p_aud.add_argument("--mappings", default=None, help="Optional source_mappings.json file.")
+    p_aud.add_argument("--dev-ratio", type=float, default=0.4, help="Fraction assigned to dev.")
 
     p_ready = sub.add_parser("runtime-readiness", help="Inspect local model runtime readiness.")
     p_ready.add_argument("--output-dir", default="eval/outputs", help="Artifact output directory.")
@@ -315,6 +353,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_validate_dataset(args)
     if args.command == "validate-corpus":
         return _cmd_validate_corpus(args)
+    if args.command == "inspect-pdf":
+        return _cmd_inspect_pdf(args)
+    if args.command == "audit-dataset":
+        return _cmd_audit_dataset(args)
     if args.command == "runtime-readiness":
         return _cmd_runtime_readiness(args)
     if args.command == "run-retrieval":

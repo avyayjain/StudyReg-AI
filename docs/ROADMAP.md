@@ -186,7 +186,13 @@ flowchart LR
 
 ---
 
-## 13. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
+## 13. Phase 2E — Official Corpus Acquisition & Gold Dataset Preparation
+
+**Status:** Authoritative source discovery registry (7 entries across HTW Berlin & TU Berlin), manual acquisition checklist, offline PDF inspection/import helper (`inspect-pdf`), and readiness/leakage-free split auditor (`audit-dataset`) implemented. Raw PDF download, PostgreSQL ingestion, and 40–60 two-reviewer gold annotations remain blocked pending manual PDF download (outbound HTTP is blocked in sandbox) and human reviewers.
+
+---
+
+## 14. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
 
 | Scalability Stage | Trigger Condition | Key Architecture Deliverables |
 | :--- | :--- | :--- |
