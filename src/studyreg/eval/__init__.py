@@ -1,5 +1,16 @@
 """StudyReg AI Phase 2C evaluation harness, golden dataset validation, and runtime readiness."""
 
+from studyreg.eval.corpus import (
+    CorpusSourceMapping,
+    CorpusSourceRecord,
+    CorpusSourceRegistry,
+    CorpusValidationIssue,
+    CorpusValidationReport,
+    compute_registry_fingerprint,
+    export_source_registry_json_schema,
+    load_corpus_registry,
+    validate_corpus_registry,
+)
 from studyreg.eval.dataset import (
     GoldenDataset,
     GoldenEvaluationCase,
@@ -28,6 +39,11 @@ from studyreg.eval.retrieval_runner import (
 __all__ = [
     "ALL_RETRIEVAL_MODES",
     "ComponentReadinessRow",
+    "CorpusSourceMapping",
+    "CorpusSourceRecord",
+    "CorpusSourceRegistry",
+    "CorpusValidationIssue",
+    "CorpusValidationReport",
     "EvaluationReport",
     "GoldenDataset",
     "GoldenEvaluationCase",
@@ -40,11 +56,15 @@ __all__ = [
     "RetrievalModeSummary",
     "build_evaluation_report",
     "compute_dataset_fingerprint",
+    "compute_registry_fingerprint",
     "evaluate_quality_gates",
     "export_dataset_json_schema",
+    "export_source_registry_json_schema",
     "inspect_runtime_readiness",
     "load_and_render_report",
+    "load_corpus_registry",
     "load_golden_dataset",
     "render_markdown_report",
+    "validate_corpus_registry",
     "write_evaluation_report",
 ]

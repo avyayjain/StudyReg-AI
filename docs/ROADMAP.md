@@ -175,7 +175,18 @@ flowchart LR
 
 ---
 
-## 12. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
+## 12. Phase 2D — Corpus Development & Real-World Evaluation
+
+**Status:** Governance, validation, subgroup reporting, and documentation implemented; official PDF acquisition, 40–60 human-verified gold annotations, real-model evaluation, and evidence-based remediation remain blocked pending external official documents, redistribution review, human annotation, and approved ML runtime installation.
+
+- **2D-A Corpus Governance (`src/studyreg/eval/corpus.py`, `eval/corpus/`, `docs/CORPUS_GOVERNANCE.md`, `docs/ANNOTATION_HANDBOOK.md`):** Versioned source registry schema, offline SHA-256 & path-safety validator, `validate-corpus` CLI command, `.gitignore` rules for `eval/corpus/{raw,processed,annotations}/`, and `CorpusSourceMapping` DB UUID binding helper.
+- **2D-B / 2D-C Official Corpus & Gold Dataset (Blocked on External Inputs):** Target 6–10 verified official regulation PDFs (2+ institutions, 3+ programmes) and 40–60 human-verified gold cases using existing `GoldenEvaluationCase`. Zero synthetic cases or fabricated provenance are mixed into real gold datasets.
+- **2D-D Evaluation Reporting Extensions (`src/studyreg/eval/reporting.py`):** Added `corpus_version`, `execution_disclosure` (synthetic vs official; mock vs local inference), and `subgroup_breakdowns` (`language`, `institution_id`, `study_program_id`, `answerability`, `case_type`).
+- **2D-E Evidence-Based Remediation (Pending Real Evaluation Failures):** No speculative architectural changes made; remediation waits for actual official-corpus evaluation failures.
+
+---
+
+## 13. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
 
 | Scalability Stage | Trigger Condition | Key Architecture Deliverables |
 | :--- | :--- | :--- |

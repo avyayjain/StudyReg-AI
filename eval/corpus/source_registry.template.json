@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "registry_name": "studyreg-official-corpus-template",
+  "registry_version": "0.1.0-template",
+  "is_template": true,
+  "description": "Template only. Replace placeholder entries with verified official university regulation sources obtained directly from issuing authorities. Do not commit copyrighted PDFs.",
+  "sources": [
+    {
+      "source_id": "template-htw-apo-general",
+      "official_title": "Rahmenstudien- und -prüfungsordnung (Template Placeholder)",
+      "issuing_institution": "HTW Berlin",
+      "issuing_authority": "Akademischer Senat / Amtliches Mitteilungsblatt (verify official record)",
+      "regulation_type": "general_examination_regulation",
+      "language": "de",
+      "document_format": "pdf",
+      "institution_code": "HTW-BERLIN",
+      "program_code": null,
+      "program_name": null,
+      "degree_level": "General",
+      "regulation_version": "PLACEHOLDER",
+      "cohort_applicability": null,
+      "effective_from": null,
+      "effective_to": null,
+      "official_publication_url": "https://www.htw-berlin.de/hochschule/organisation-strukturen/gremien/amtliches-mitteilungsblatt/",
+      "access_date": null,
+      "verification_status": "pending_verification",
+      "local_relative_path": null,
+      "sha256_checksum": null,
+      "licence_and_access_rights": "Public official gazette; verify redistribution rights before committing any copy. Keep raw PDF in gitignored eval/corpus/raw/.",
+      "amends_source_ids": [],
+      "supersedes_source_ids": [],
+      "reviewer_notes": "Template placeholder only — not an acquired or verified PDF."
+    }
+  ]
+}

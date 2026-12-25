@@ -85,6 +85,12 @@ hf_cache/
 # --- Generated Evaluation Artifacts (Preserve eval/ definitions & schemas) ----
 eval/outputs/
 eval/results/
+eval/corpus/raw/*
+!eval/corpus/raw/.gitkeep
+eval/corpus/processed/*
+!eval/corpus/processed/.gitkeep
+eval/corpus/annotations/*
+!eval/corpus/annotations/.gitkeep
 
 # --- Database Backups & Local Dumps -------------------------------------------
 backups/

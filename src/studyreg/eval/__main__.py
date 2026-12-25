@@ -7,11 +7,13 @@ import json
 import sys
 import uuid
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from studyreg.config import get_settings
 from studyreg.db.session import db_session
+from studyreg.eval.corpus import load_corpus_registry
 from studyreg.eval.dataset import load_golden_dataset
 from studyreg.eval.qa_runner import QAEvaluationRunner
 from studyreg.eval.readiness import inspect_runtime_readiness
@@ -226,6 +228,34 @@ def _cmd_run_qa(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_validate_corpus(args: argparse.Namespace) -> int:
+    corpus_root = Path(args.corpus_root) if args.corpus_root else None
+    try:
+        registry, report = load_corpus_registry(Path(args.registry), corpus_root=corpus_root)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Corpus registry validation failed: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        json.dumps(
+            {
+                "status": "valid" if report.is_valid else "invalid",
+                "registry_name": registry.registry_name,
+                "registry_version": registry.registry_version,
+                "is_template": registry.is_template,
+                "fingerprint": report.fingerprint,
+                "source_count": report.source_count,
+                "error_count": len(report.errors),
+                "warning_count": len(report.warnings),
+                "errors": [asdict(e) for e in report.errors],
+                "warnings": [asdict(w) for w in report.warnings],
+            },
+            indent=2,
+        )
+    )
+    return 0 if report.is_valid else 1
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     json_path, md_path = load_and_render_report(args.run_id, Path(args.output_dir))
     print(json.dumps({"run_id": args.run_id, "json": str(json_path), "md": str(md_path)}))
@@ -238,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_val = sub.add_parser("validate-dataset", help="Validate a golden dataset directory or file.")
     p_val.add_argument("--dataset-dir", required=True, help="Path to dataset dir or JSON file.")
+
+    p_corp = sub.add_parser("validate-corpus", help="Validate a corpus source registry offline.")
+    p_corp.add_argument("--registry", required=True, help="Path to source registry JSON file.")
+    p_corp.add_argument("--corpus-root", default=None, help="Root dir for local relative paths.")
 
     p_ready = sub.add_parser("runtime-readiness", help="Inspect local model runtime readiness.")
     p_ready.add_argument("--output-dir", default="eval/outputs", help="Artifact output directory.")
@@ -279,6 +313,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == "validate-dataset":
         return _cmd_validate_dataset(args)
+    if args.command == "validate-corpus":
+        return _cmd_validate_corpus(args)
     if args.command == "runtime-readiness":
         return _cmd_runtime_readiness(args)
     if args.command == "run-retrieval":

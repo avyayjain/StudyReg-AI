@@ -7,7 +7,7 @@ import platform
 import subprocess
 import sys
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -59,6 +59,149 @@ class EvaluationReport:
     failures: list[str]
     skipped_cases: list[str]
     missing_prerequisites: list[str]
+    corpus_version: str = "none"
+    execution_disclosure: dict[str, str] = field(default_factory=dict)
+    subgroup_breakdowns: dict[str, Any] = field(default_factory=dict)
+
+
+def _derive_execution_disclosure(
+    *,
+    dataset: GoldenDataset | None,
+    providers: dict[str, str],
+    real_inference_active: bool,
+) -> dict[str, str]:
+    emb = providers.get("embedding", "not_run").lower()
+    rer = providers.get("reranker", "not_run").lower()
+    ans = providers.get("answer_provider", providers.get("llm", "not_run")).lower()
+    if dataset is None:
+        data_source = "none"
+    elif dataset.is_synthetic_example:
+        data_source = "synthetic_example"
+    else:
+        data_source = "official_annotated_dataset"
+    return {
+        "data_source": data_source,
+        "embedding_mode": (
+            "not_run" if emb == "not_run" else ("mock" if "mock" in emb else "local_configured")
+        ),
+        "reranker_mode": (
+            "not_run" if rer == "not_run" else ("mock" if "mock" in rer else "local_configured")
+        ),
+        "answer_generation_mode": (
+            "not_run"
+            if ans == "not_run"
+            else ("mock" if "mock" in ans else "local_or_external_configured")
+        ),
+        "real_inference_active": str(real_inference_active).lower(),
+    }
+
+
+def compute_subgroup_breakdowns(
+    *,
+    dataset: GoldenDataset | None,
+    retrieval_cases: list[RetrievalCaseResult] | None = None,
+    qa_cases: list[QACaseEvalResult] | None = None,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Break down retrieval Recall@5, Q&A citation/faithfulness/abstention, and leakage."""
+    if dataset is None or (not retrieval_cases and not qa_cases):
+        return {}
+
+    case_map = {c.case_id: c for c in dataset.cases}
+    dimensions: dict[str, dict[str, dict[str, list[float]]]] = {
+        "language": {},
+        "institution_id": {},
+        "study_program_id": {},
+        "answerability": {},
+        "case_type": {},
+    }
+
+    def _bucket(dim: str, key: str) -> dict[str, list[float]]:
+        return dimensions[dim].setdefault(
+            key,
+            {
+                "recall_at_5": [],
+                "ret_leakage": [],
+                "citation_match": [],
+                "faithfulness": [],
+                "safe_abstention": [],
+                "qa_leakage": [],
+            },
+        )
+
+    def _case_tags(case_id: str) -> list[tuple[str, str]]:
+        c = case_map.get(case_id)
+        if c is None:
+            return []
+        tags = [
+            ("language", c.language),
+            ("institution_id", str(c.institution_id)),
+            ("study_program_id", str(c.study_program_id)),
+            ("answerability", c.answerability),
+        ]
+        if c.cross_reference_chain is not None:
+            tags.append(("case_type", "cross_reference"))
+        if c.expect_conflict:
+            tags.append(("case_type", "conflict"))
+        if c.expect_access_denied:
+            tags.append(("case_type", "authorization_boundary"))
+        if c.cross_reference_chain is None and not c.expect_conflict and not c.expect_access_denied:
+            tags.append(("case_type", "standard"))
+        return tags
+
+    for rc in retrieval_cases or []:
+        if rc.mode != "hybrid_rrf_rerank":
+            continue
+        for dim, key in _case_tags(rc.case_id):
+            b = _bucket(dim, key)
+            b["recall_at_5"].append(rc.recall_at_5)
+            b["ret_leakage"].append(1.0 if rc.cross_program_leakage else 0.0)
+
+    for qc in qa_cases or []:
+        for dim, key in _case_tags(qc.case_id):
+            b = _bucket(dim, key)
+            b["safe_abstention"].append(1.0 if qc.abstention_correct else 0.0)
+            b["qa_leakage"].append(1.0 if qc.cross_program_leakage else 0.0)
+            if qc.answerability == "answerable":
+                b["citation_match"].append(1.0 if qc.citation_matched else 0.0)
+                b["faithfulness"].append(1.0 if qc.faithful else 0.0)
+
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for dim, groups in dimensions.items():
+        if not groups:
+            continue
+        out[dim] = {}
+        for key in sorted(groups):
+            b = groups[key]
+            out[dim][key] = {
+                "retrieval_cases": len(b["recall_at_5"]),
+                "mean_recall_at_5": (
+                    round(sum(b["recall_at_5"]) / len(b["recall_at_5"]), 4)
+                    if b["recall_at_5"]
+                    else None
+                ),
+                "qa_cases": len(b["safe_abstention"]),
+                "citation_match_rate": (
+                    round(sum(b["citation_match"]) / len(b["citation_match"]), 4)
+                    if b["citation_match"]
+                    else None
+                ),
+                "faithfulness_rate": (
+                    round(sum(b["faithfulness"]) / len(b["faithfulness"]), 4)
+                    if b["faithfulness"]
+                    else None
+                ),
+                "safe_abstention_rate": (
+                    round(sum(b["safe_abstention"]) / len(b["safe_abstention"]), 4)
+                    if b["safe_abstention"]
+                    else None
+                ),
+                "leakage_rate": (
+                    round(max(b["ret_leakage"] + b["qa_leakage"]), 4)
+                    if (b["ret_leakage"] or b["qa_leakage"])
+                    else None
+                ),
+            }
+    return out
 
 
 def get_git_commit_sha(repo_root: Path | None = None) -> str:
@@ -234,6 +377,7 @@ def build_evaluation_report(
     qa_cases: list[QACaseEvalResult] | None = None,
     runtime_readiness: list[ComponentReadinessRow] | None = None,
     real_inference_active: bool = False,
+    corpus_version: str = "none",
 ) -> EvaluationReport:
     """Assemble an EvaluationReport free of raw questions or private document text."""
     resolved_run_id = run_id or uuid.uuid4().hex[:12]
@@ -288,6 +432,17 @@ def build_evaluation_report(
         failures=failures,
         skipped_cases=skipped,
         missing_prerequisites=missing,
+        corpus_version=corpus_version,
+        execution_disclosure=_derive_execution_disclosure(
+            dataset=dataset,
+            providers=providers or {},
+            real_inference_active=real_inference_active,
+        ),
+        subgroup_breakdowns=compute_subgroup_breakdowns(
+            dataset=dataset,
+            retrieval_cases=retrieval_cases,
+            qa_cases=qa_cases,
+        ),
     )
 
 
@@ -304,12 +459,14 @@ def render_markdown_report(report: EvaluationReport) -> str:
         f"- **Platform:** `{report.platform}`",
         f"- **Dataset Version:** `{report.dataset_version}`",
         f"- **Dataset Fingerprint (SHA-256):** `{report.dataset_fingerprint}`",
+        f"- **Corpus Version:** `{report.corpus_version}`",
         f"- **Synthetic Example Dataset:** `{report.is_synthetic_example}`",
         "",
         "## Providers & Configuration",
         "",
         f"- **Providers:** `{json.dumps(report.providers, sort_keys=True)}`",
         f"- **Configuration:** `{json.dumps(report.configuration, sort_keys=True)}`",
+        f"- **Execution Disclosure:** `{json.dumps(report.execution_disclosure, sort_keys=True)}`",
         "",
         "## Acceptance Gates",
         "",
@@ -361,6 +518,31 @@ def render_markdown_report(report: EvaluationReport) -> str:
                 f"- **Peak RSS:** {q['peak_rss_mb']:.1f} MB",
             ]
         )
+
+    if report.subgroup_breakdowns:
+        lines.extend(["", "## Subgroup Breakdowns", ""])
+        for dim, groups in report.subgroup_breakdowns.items():
+            lines.extend(
+                [
+                    f"### By `{dim}`",
+                    "",
+                    "| Group | Ret Cases | Mean R@5 | QA Cases | "
+                    "Cit Match | Faith | Abstain | Leak |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for key, stats in groups.items():
+
+                def _fmt(val: float | None) -> str:
+                    return f"{val:.3f}" if val is not None else "N/A"
+
+                lines.append(
+                    f"| `{key}` | {stats['retrieval_cases']} | {_fmt(stats['mean_recall_at_5'])} | "
+                    f"{stats['qa_cases']} | {_fmt(stats['citation_match_rate'])} | "
+                    f"{_fmt(stats['faithfulness_rate'])} | {_fmt(stats['safe_abstention_rate'])} | "
+                    f"{_fmt(stats['leakage_rate'])} |"
+                )
+            lines.append("")
 
     if report.runtime_readiness:
         lines.extend(

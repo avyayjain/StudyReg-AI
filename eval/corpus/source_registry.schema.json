@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "CorpusSourceRecord": {
+      "additionalProperties": false,
+      "description": "Metadata and provenance record for one official university regulation source.",
+      "properties": {
+        "source_id": {
+          "maxLength": 128,
+          "minLength": 2,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "official_title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Official Title",
+          "type": "string"
+        },
+        "issuing_institution": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Issuing Institution",
+          "type": "string"
+        },
+        "issuing_authority": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Issuing Authority",
+          "type": "string"
+        },
+        "regulation_type": {
+          "enum": [
+            "examination_regulation",
+            "general_examination_regulation",
+            "module_handbook",
+            "amendment",
+            "transition_regulation",
+            "admission_regulation",
+            "supplementary"
+          ],
+          "title": "Regulation Type",
+          "type": "string"
+        },
+        "language": {
+          "enum": [
+            "de",
+            "en",
+            "de-en"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "document_format": {
+          "default": "pdf",
+          "enum": [
+            "pdf",
+            "html",
+            "docx",
+            "txt"
+          ],
+          "title": "Document Format",
+          "type": "string"
+        },
+        "institution_code": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Institution Code",
+          "type": "string"
+        },
+        "program_code": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program Code"
+        },
+        "program_name": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Program Name"
+        },
+        "degree_level": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Degree Level"
+        },
+        "regulation_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Regulation Version",
+          "type": "string"
+        },
+        "cohort_applicability": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cohort Applicability"
+        },
+        "effective_from": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective From"
+        },
+        "effective_to": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective To"
+        },
+        "official_publication_url": {
+          "maxLength": 1000,
+          "minLength": 8,
+          "title": "Official Publication Url",
+          "type": "string"
+        },
+        "access_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Access Date"
+        },
+        "verification_status": {
+          "default": "pending_verification",
+          "enum": [
+            "pending_verification",
+            "verified",
+            "unverified",
+            "superseded",
+            "withdrawn"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        },
+        "local_relative_path": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Relative Path"
+        },
+        "sha256_checksum": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256 Checksum"
+        },
+        "licence_and_access_rights": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Licence And Access Rights",
+          "type": "string"
+        },
+        "amends_source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Amends Source Ids",
+          "type": "array"
+        },
+        "supersedes_source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supersedes Source Ids",
+          "type": "array"
+        },
+        "reviewer_notes": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewer Notes"
+        }
+      },
+      "required": [
+        "source_id",
+        "official_title",
+        "issuing_institution",
+        "issuing_authority",
+        "regulation_type",
+        "language",
+        "institution_code",
+        "regulation_version",
+        "official_publication_url",
+        "licence_and_access_rights"
+      ],
+      "title": "CorpusSourceRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Versioned registry of official regulation sources used by StudyReg AI.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0.0",
+      "minLength": 1,
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "registry_name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Registry Name",
+      "type": "string"
+    },
+    "registry_version": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Registry Version",
+      "type": "string"
+    },
+    "is_template": {
+      "default": false,
+      "title": "Is Template",
+      "type": "boolean"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 1000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/CorpusSourceRecord"
+      },
+      "title": "Sources",
+      "type": "array"
+    }
+  },
+  "required": [
+    "registry_name",
+    "registry_version"
+  ],
+  "title": "CorpusSourceRegistry",
+  "type": "object"
+}
