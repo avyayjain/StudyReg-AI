@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "CrossReferenceChainExpectation": {
+      "additionalProperties": false,
+      "description": "Expected bounded multi-regulation traversal chain for a gold case.",
+      "properties": {
+        "expected_hops": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Expected Hops",
+          "type": "integer"
+        },
+        "expected_target_regulation_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Expected Target Regulation Ids",
+          "type": "array"
+        },
+        "expected_relationship_types": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Relationship Types",
+          "type": "array"
+        }
+      },
+      "required": [
+        "expected_hops"
+      ],
+      "title": "CrossReferenceChainExpectation",
+      "type": "object"
+    },
+    "ExpectedPageRange": {
+      "additionalProperties": false,
+      "description": "Expected 1-based inclusive PDF page range for a gold citation.",
+      "properties": {
+        "page_start": {
+          "minimum": 1,
+          "title": "Page Start",
+          "type": "integer"
+        },
+        "page_end": {
+          "minimum": 1,
+          "title": "Page End",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "page_start",
+        "page_end"
+      ],
+      "title": "ExpectedPageRange",
+      "type": "object"
+    },
+    "GoldenEvaluationCase": {
+      "additionalProperties": false,
+      "description": "One annotated German/English regulation evaluation case.",
+      "properties": {
+        "case_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        },
+        "language": {
+          "enum": [
+            "de",
+            "en",
+            "mixed"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "question": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Question",
+          "type": "string"
+        },
+        "study_program_id": {
+          "format": "uuid",
+          "title": "Study Program Id",
+          "type": "string"
+        },
+        "institution_id": {
+          "format": "uuid",
+          "title": "Institution Id",
+          "type": "string"
+        },
+        "regulation_version_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regulation Version Id"
+        },
+        "effective_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective On"
+        },
+        "cohort_context": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cohort Context"
+        },
+        "answerability": {
+          "enum": [
+            "answerable",
+            "unanswerable"
+          ],
+          "title": "Answerability",
+          "type": "string"
+        },
+        "expected_answer_facts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Answer Facts",
+          "type": "array"
+        },
+        "expected_regulation_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Expected Regulation Ids",
+          "type": "array"
+        },
+        "expected_version_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Expected Version Ids",
+          "type": "array"
+        },
+        "expected_source_document_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Expected Source Document Ids",
+          "type": "array"
+        },
+        "expected_section_identifiers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Section Identifiers",
+          "type": "array"
+        },
+        "expected_page_ranges": {
+          "items": {
+            "$ref": "#/$defs/ExpectedPageRange"
+          },
+          "title": "Expected Page Ranges",
+          "type": "array"
+        },
+        "expected_chunk_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Expected Chunk Ids",
+          "type": "array"
+        },
+        "cross_reference_chain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrossReferenceChainExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expect_conflict": {
+          "default": false,
+          "title": "Expect Conflict",
+          "type": "boolean"
+        },
+        "expected_abstention_reason": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Abstention Reason"
+        },
+        "expect_access_denied": {
+          "default": false,
+          "title": "Expect Access Denied",
+          "type": "boolean"
+        },
+        "annotation_provenance": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Annotation Provenance",
+          "type": "string"
+        },
+        "reviewer_notes": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewer Notes"
+        }
+      },
+      "required": [
+        "case_id",
+        "language",
+        "question",
+        "study_program_id",
+        "institution_id",
+        "answerability",
+        "annotation_provenance"
+      ],
+      "title": "GoldenEvaluationCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Versioned collection of GoldenEvaluationCase records.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0.0",
+      "minLength": 1,
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "dataset_name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Dataset Name",
+      "type": "string"
+    },
+    "dataset_version": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Dataset Version",
+      "type": "string"
+    },
+    "is_synthetic_example": {
+      "default": false,
+      "title": "Is Synthetic Example",
+      "type": "boolean"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 1000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/GoldenEvaluationCase"
+      },
+      "minItems": 1,
+      "title": "Cases",
+      "type": "array"
+    }
+  },
+  "required": [
+    "dataset_name",
+    "dataset_version",
+    "cases"
+  ],
+  "title": "GoldenDataset",
+  "type": "object"
+}

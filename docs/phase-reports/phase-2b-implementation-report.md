@@ -14,7 +14,7 @@
   - `CrossReferenceResolver` (`resolver.py`): Resolves candidate targets against `Regulation`, `RegulationVersion`, and `Section` strictly within the same `institution_id`, separating `resolved`, `unresolved`, and `ambiguous` states and preserving `candidate_target_ids`.
 - **Persistence & Migration:**
   - Added `RegulationCrossReference` (`src/studyreg/models/regulation_cross_reference.py`), `CrossReferenceRepository` (`src/studyreg/repositories/cross_reference.py`), and `CrossReferenceService` (`src/studyreg/services/cross_reference.py`).
-  - Added minimal Alembic migration `alembic/versions/2b01a1b2c3d4_add_regulation_cross_references.py` (`down_revision = "1055a820011e"`) with safe `downgrade()`, unique deduplication constraint `uq_cross_ref_dedup`, and `CHECK` constraints. **Not applied** to the user's existing database (`1055a820011e`); verified in a rolled-back PostgreSQL DDL test.
+  - Added minimal Alembic migration `alembic/versions/2b01a1b2c3d4_add_regulation_cross_references.py` (`down_revision = "1055a820011e"`) with safe `downgrade()`, unique deduplication constraint `uq_cross_ref_dedup`, and `CHECK` constraints. **Status reconciliation (Phase 2C read-only DB inspection):** `alembic current` confirms the local live PostgreSQL database is at revision `2b01a1b2c3d4 (head)` (`studyreg.regulation_cross_references` is present).
 - **Visual Citation Persistence:**
   - `reconstruct_document()` (`src/studyreg/ingestion/reconstruction.py`) preserves `PDF_POINTS_TOP_LEFT` `bounding_box` coordinates on `ReconstructedParagraph` and `ReconstructedTable`.
   - `chunk_reconstructed_document()` (`src/studyreg/ingestion/chunking.py`) persists ordered `visual_regions` in `ChunkRecord.chunk_metadata`.
@@ -49,4 +49,4 @@
 
 - **Implemented & Tested:** Cross-reference extractor/resolver/repository/service, Alembic migration `2b01a1b2c3d4`, `CrossReferenceOrchestrator`, visual bounding-box persistence, `GET /api/v1/citations/{chunk_id}`, `GET .../pages/{page_number}/preview`, and `VisualCitationViewer`.
 - **Mocked in Automated Tests:** Embedding vectors (`MockEmbeddingProvider`) and answer generation (`MockAnswerGenerationProvider`).
-- **Limitations:** Migration `2b01a1b2c3d4` is intentionally not applied to the user's existing `studyreg` database until approved (`alembic upgrade head`).
+- **Limitations:** Migration `2b01a1b2c3d4` was subsequently applied to the local PostgreSQL database (`alembic current` reports `2b01a1b2c3d4 (head)` as verified during Phase 2C inspection). Live local embedding/reranking/LLM inference remains blocked on missing ML packages and model weights.

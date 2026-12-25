@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "dataset_name": "studyreg_synthetic_example_template",
+  "dataset_version": "0.1.0-example",
+  "is_synthetic_example": true,
+  "description": "Synthetic example template only. Not real university regulation data; real quality gates remain NOT_RUN until an external annotated corpus is provided.",
+  "cases": [
+    {
+      "case_id": "SYN-DE-001",
+      "language": "de",
+      "question": "Wie lange beträgt die Bearbeitungszeit der Masterarbeit gemäß § 14 Abs. 2?",
+      "study_program_id": "11111111-1111-1111-1111-111111111111",
+      "institution_id": "22222222-2222-2222-2222-222222222222",
+      "regulation_version_id": "33333333-3333-3333-3333-333333333333",
+      "effective_on": "2026-12-22",
+      "cohort_context": "PO 2026",
+      "answerability": "answerable",
+      "expected_answer_facts": ["sechs Monate", "Masterarbeit"],
+      "expected_regulation_ids": ["44444444-4444-4444-4444-444444444444"],
+      "expected_version_ids": ["33333333-3333-3333-3333-333333333333"],
+      "expected_source_document_ids": ["55555555-5555-5555-5555-555555555555"],
+      "expected_section_identifiers": ["§ 14"],
+      "expected_page_ranges": [{"page_start": 1, "page_end": 1}],
+      "expected_chunk_ids": ["66666666-6666-6666-6666-666666666666"],
+      "expect_conflict": false,
+      "annotation_provenance": "synthetic_template_author",
+      "reviewer_notes": "Synthetic German example case."
+    },
+    {
+      "case_id": "SYN-EN-002",
+      "language": "en",
+      "question": "How many ECTS credits are required before registering the Master thesis?",
+      "study_program_id": "11111111-1111-1111-1111-111111111111",
+      "institution_id": "22222222-2222-2222-2222-222222222222",
+      "effective_on": "2026-12-22",
+      "answerability": "answerable",
+      "expected_answer_facts": ["60 ECTS"],
+      "expected_regulation_ids": ["77777777-7777-7777-7777-777777777777"],
+      "expected_section_identifiers": ["Section 14"],
+      "expected_page_ranges": [{"page_start": 1, "page_end": 1}],
+      "cross_reference_chain": {
+        "expected_hops": 1,
+        "expected_target_regulation_ids": ["44444444-4444-4444-4444-444444444444"],
+        "expected_relationship_types": ["REFERENCES"]
+      },
+      "annotation_provenance": "synthetic_template_author",
+      "reviewer_notes": "Synthetic English cross-reference example."
+    },
+    {
+      "case_id": "SYN-UNANS-003",
+      "language": "de",
+      "question": "Welche Mensa-Öffnungszeiten gelten im Sommersemester?",
+      "study_program_id": "11111111-1111-1111-1111-111111111111",
+      "institution_id": "22222222-2222-2222-2222-222222222222",
+      "answerability": "unanswerable",
+      "expected_abstention_reason": "insufficient_evidence",
+      "annotation_provenance": "synthetic_template_author",
+      "reviewer_notes": "Out-of-domain unanswerable control case."
+    }
+  ]
+}

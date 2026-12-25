@@ -157,7 +157,7 @@ flowchart LR
 
 ## 10. Phase 2B — Bounded Multi-Regulation Reasoning, Cross-Reference Intelligence & Visual Citations
 
-**Status:** Implemented (Alembic migration `2b01a1b2c3d4` created; pending user approval to apply to live DB).
+**Status:** Implemented and committed (`1c3a4e96f85759bcb22db8fa9ef07f9c9b4e70d4`); Alembic migration `2b01a1b2c3d4` is verified applied (`head`) in the local PostgreSQL database.
 
 - **Cross-Reference Intelligence (`src/studyreg/crossref/`, `RegulationCrossReference`):** Deterministic German/English extraction (`§`, `Artikel`, `Anlage`, `Section`, `Article`, `Appendix`, `AMENDS`/`SUPERSEDES`/`REPEALS`/`TRANSITIONAL_RULE_FOR`), same-institution target resolution, and typed graph persistence (`CrossReferenceRepository`, `CrossReferenceService`).
 - **Bounded Multi-Regulation Reasoning (`CrossReferenceOrchestrator`):** Pure-Python deterministic state-machine traversal (`max_hops=2`, `max_references_per_hop=5`, `max_graph_nodes=15`), cycle detection, mandatory per-hop authorization/applicability/effective-date enforcement, and conflict/amendment detection integrated into `QuestionAnsweringService`.
@@ -165,7 +165,17 @@ flowchart LR
 
 ---
 
-## 11. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
+## 11. Phase 2C — RAG Evaluation, Golden Dataset & Runtime Readiness
+
+**Status:** Harness implemented and tested; real-world quality gates remain `NOT_RUN` pending a representative annotated regulation dataset and local ML model artifacts/dependencies.
+
+- **Golden Dataset (`src/studyreg/eval/dataset.py`, `eval/schema/golden_dataset.schema.json`, `eval/examples/synthetic_golden_dataset.json`):** Versioned DE/EN schema with SHA-256 fingerprinting, duplicate-ID checks, provenance fields, and synthetic-only example template.
+- **4-Mode Retrieval & Q&A Evaluation (`src/studyreg/eval/retrieval_runner.py`, `qa_runner.py`, `metrics.py`, `resources.py`):** Evaluates `bm25_only`, `vector_only`, `hybrid_rrf`, and `hybrid_rrf_rerank` using production `build_retrieval_scope()` and `QuestionAnsweringService`, measuring Recall@1/3/5, Precision@5, MRR, nDCG@5, p50/p95 latency, fallback rate, RSS/VRAM/disk footprint, citation match, deterministic faithfulness, safe abstention, and cross-program leakage.
+- **Runtime Readiness & Reproducible CLI (`src/studyreg/eval/readiness.py`, `reporting.py`, `__main__.py`):** `python -m studyreg.eval <validate-dataset|runtime-readiness|run-retrieval|run-qa|report>` generating `report.json` and `report.md` under `eval/outputs/<run_id>/` (gitignored) with explicit `PASS | FAIL | NOT_RUN` gates.
+
+---
+
+## 12. Scalability Stage 2 & Stage 3 (Horizontal Scaling, Shared S3 Storage & VLM Polish)
 
 | Scalability Stage | Trigger Condition | Key Architecture Deliverables |
 | :--- | :--- | :--- |

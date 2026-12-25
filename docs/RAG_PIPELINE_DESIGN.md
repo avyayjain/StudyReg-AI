@@ -164,16 +164,16 @@ Evaluated against **PostgreSQL 15 compatibility**, **Windows 11 local developmen
 - **Selected Cross-Platform Baseline — `ScopedPythonBM25Retriever` (Behind `LexicalBM25RetrieverProvider`):** True Okapi BM25 ($k_1, b$, scoped corpus IDF) evaluated over PostgreSQL program-, version-, and visibility-pre-filtered chunks partitioned by `(study_program_id, institution_id, version_scope, language, effective_corpus_fingerprint)` and invalidated on committed PostgreSQL `corpus_fingerprint` updates. Fully compatible with **native Windows 11 + PostgreSQL 15**, Linux containers, permissive **MIT/Apache-2.0** licensing, German/English tokenization + exact `§` / module code preservation, and bounded memory at university corpus scale (`<= 250k` chunks).
 - **Containerized PostgreSQL-Native Alternative:** `ParadeDB pg_search` (Linux Docker PostgreSQL 15) remains benchmarkable behind the same `LexicalBM25RetrieverProvider` port in Phase 1E if institutional governance approves AGPL-3.0 and standardized Docker DB workflows.
 
-### 4.4 Required Retrieval Evaluation Protocol (Phase 1E Gate)
+### 4.4 Required Retrieval Evaluation Protocol (Phase 2C Harness Implemented)
 
-Before locking production retrieval parameters or adapters, Phase 1E must benchmark all four strategies on a curated bilingual German/English university regulation dataset:
+Before locking production retrieval parameters or adapters, the reproducible Phase 2C evaluation CLI (`python -m studyreg.eval`) benchmarks all four strategies on a curated bilingual German/English university regulation dataset:
 
-1. **BM25 only**
-2. **Vector only** (`intfloat/multilingual-e5-small` + `pgvector`)
-3. **Hybrid RRF** (`BM25 + Vector`)
-4. **Hybrid RRF + Multilingual Cross-Encoder Reranker**
+1. **BM25 only** (`bm25_only`)
+2. **Vector only** (`vector_only` — `intfloat/multilingual-e5-small` + `pgvector`)
+3. **Hybrid RRF** (`hybrid_rrf` — `BM25 + Vector`, `RRF_K = 60`)
+4. **Hybrid RRF + Multilingual Cross-Encoder Reranker** (`hybrid_rrf_rerank`)
 
-Measured metrics across exact-identifier (`§`, module code), German, English, and cross-lingual (`EN -> DE`) queries: **Recall@K**, **Precision@K**, **MRR**, **nDCG@K**, **p50/p95 query latency**, and **peak RAM / VRAM / disk consumption**.
+Measured metrics across exact-identifier (`§`, module code), German, English, and cross-lingual (`EN -> DE`) queries: **Recall@1/3/5**, **Precision@5**, **MRR**, **nDCG@5**, **p50/p95 query latency**, **fallback rate**, **cross-program leakage rate**, and **peak RSS / VRAM / disk consumption**. Real-world acceptance gates (`Recall@5 >= 0.88`, `Citation Match >= 0.92`, `Faithfulness >= 0.95`, `Safe Abstention >= 0.95`, `Cross-Program Leakage == 0.00`) remain `NOT_RUN` until a representative annotated dataset and local model inference weights are active.
 
 ### 4.5 Pre- & Post-Generation Abstention, Outbound PII & Degraded Preview Awareness
 
