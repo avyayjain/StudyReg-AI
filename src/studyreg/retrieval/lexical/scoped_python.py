@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -26,12 +27,24 @@ from studyreg.retrieval.schemas import RetrievalCandidate, RetrievalScope
 _SECTION_WHITESPACE_PATTERN = re.compile(r"§\s+(\d+)")
 _ABBREV_DIGIT_PATTERN = re.compile(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)\.(\d+)")
 _TOKEN_PATTERN = re.compile(r"(?u)[A-Za-zÀ-ÖØ-öø-ÿ0-9§]+(?:[-./][A-Za-zÀ-ÖØ-öø-ÿ0-9§]+)*")
+_GERMAN_UMLAUT_TABLE = str.maketrans(
+    {
+        "ä": "ae",
+        "ö": "oe",
+        "ü": "ue",
+        "ß": "ss",
+    }
+)
 
 
 def tokenize(text: str) -> list[str]:
-    normalized = _SECTION_WHITESPACE_PATTERN.sub(r"§\1", text)
+    normalized = unicodedata.normalize("NFC", text)
+    normalized = _SECTION_WHITESPACE_PATTERN.sub(r"§\1", normalized)
     normalized = _ABBREV_DIGIT_PATTERN.sub(r"\1. \2", normalized)
-    return [token.lower() for token in _TOKEN_PATTERN.findall(normalized)]
+    return [
+        token.lower().translate(_GERMAN_UMLAUT_TABLE)
+        for token in _TOKEN_PATTERN.findall(normalized)
+    ]
 
 
 class _BM25Index:
