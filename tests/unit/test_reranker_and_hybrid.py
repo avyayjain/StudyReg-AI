@@ -284,9 +284,105 @@ def test_disabled_reranker_falls_back_to_rrf_with_warning(caplog) -> None:
     assert "secret_query_token_xyz" not in caplog.text
 
 
-def test_local_reranker_missing_runtime_falls_back_cleanly(caplog) -> None:
+def test_local_reranker_missing_runtime_falls_back_cleanly(caplog, monkeypatch) -> None:
+    import studyreg.retrieval.rerank.local as local_rerank_mod
+
+    real_import = local_rerank_mod.importlib.import_module
+
+    def _block_sentence_transformers(name: str, package: str | None = None):
+        if name == "sentence_transformers":
+            raise ImportError("sentence_transformers blocked for unit test")
+        return real_import(name, package)
+
+    monkeypatch.setattr(local_rerank_mod.importlib, "import_module", _block_sentence_transformers)
+
     c1 = _retrieval_candidate(chunk_id=uuid.uuid4(), rank=1, score=10.0, content="First")
     local = LocalCrossEncoderReranker()
+    hybrid = HybridRetriever(
+        bm25_retriever=_StubBM25((c1,)),
+        vector_retriever=_StubVector((c1,)),
+        reranker=local,
+    )
+    with caplog.at_level(logging.WARNING):
+        result = hybrid.retrieve(
+            object(),  # type: ignore[arg-type]
+            query="Prüfungsordnung",
+            query_vector=[0.0] * 384,
+            scope=_scope(),
+        )
+
+    assert result.reranked is False
+    assert result.fallback_reason == "reranker_error"
+    assert [c.chunk_id for c in result.candidates] == [c1.chunk_id]
+    assert "falling back to rrf" in caplog.text.lower()
+
+
+def test_local_reranker_model_load_failure_falls_back_to_rrf(caplog, monkeypatch) -> None:
+    import types
+
+    import studyreg.retrieval.rerank.local as local_rerank_mod
+
+    def _fail_load(*_args, **_kwargs):
+        raise OSError("model weights unavailable locally")
+
+    fake_mod = types.SimpleNamespace(CrossEncoder=_fail_load)
+    monkeypatch.setattr(
+        local_rerank_mod.importlib,
+        "import_module",
+        lambda name, package=None: fake_mod,
+    )
+
+    c1 = _retrieval_candidate(chunk_id=uuid.uuid4(), rank=1, score=10.0, content="First")
+    c2 = _retrieval_candidate(chunk_id=uuid.uuid4(), rank=2, score=5.0, content="Second")
+    local = LocalCrossEncoderReranker()
+    with pytest.raises(ProviderExecutionError) as exc_info:
+        local._load_model()
+    assert exc_info.value.error_code == "LOCAL_RERANKER_MODEL_UNAVAILABLE"
+
+    hybrid = HybridRetriever(
+        bm25_retriever=_StubBM25((c1, c2)),
+        vector_retriever=_StubVector((c1, c2)),
+        reranker=local,
+    )
+    with caplog.at_level(logging.WARNING):
+        result = hybrid.retrieve(
+            object(),  # type: ignore[arg-type]
+            query="Prüfungsordnung",
+            query_vector=[0.0] * 384,
+            scope=_scope(),
+        )
+
+    assert result.reranked is False
+    assert result.fallback_reason == "reranker_error"
+    assert [c.chunk_id for c in result.candidates] == [c1.chunk_id, c2.chunk_id]
+    assert all(c.rerank_score is None for c in result.candidates)
+    assert "falling back to rrf" in caplog.text.lower()
+
+
+def test_local_reranker_inference_failure_and_empty_candidates(caplog, monkeypatch) -> None:
+    import types
+
+    import studyreg.retrieval.rerank.local as local_rerank_mod
+
+    class _FailingCrossEncoder:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def predict(self, *_args, **_kwargs):
+            raise RuntimeError("simulated CPU inference failure")
+
+    fake_mod = types.SimpleNamespace(CrossEncoder=_FailingCrossEncoder)
+    monkeypatch.setattr(
+        local_rerank_mod.importlib,
+        "import_module",
+        lambda name, package=None: fake_mod,
+    )
+
+    local = LocalCrossEncoderReranker()
+    assert local.rerank("Prüfungsordnung", (), top_k=3) == ()
+    assert local._model is None
+
+    c1 = _retrieval_candidate(chunk_id=uuid.uuid4(), rank=1, score=10.0, content="First")
     hybrid = HybridRetriever(
         bm25_retriever=_StubBM25((c1,)),
         vector_retriever=_StubVector((c1,)),
