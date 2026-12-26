@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Annotated
 
@@ -33,37 +34,45 @@ from studyreg.schemas.qa import QACitationResponse, QARequest, QAResponse
 from studyreg.security import AuthorizationError, AuthorizationPolicy, HumanPrincipal
 
 router = APIRouter(prefix="/api/v1/programs", tags=["qa"])
+_QA_SERVICE_LOCK = threading.Lock()
 
 
 def get_qa_service(
     request: Request,
     settings: Annotated[Settings, Depends(get_request_settings)],
 ) -> QuestionAnsweringService:
-    """Resolve QuestionAnsweringService from app.state or construct safely from Settings."""
+    """Resolve QuestionAnsweringService from app.state or construct once per app instance."""
     override = getattr(request.app.state, "qa_service", None)
     if override is not None:
         return override
 
-    embedding_provider = create_embedding_provider(settings)
-    retriever = create_hybrid_retriever(settings)
+    with _QA_SERVICE_LOCK:
+        cached = getattr(request.app.state, "qa_service", None)
+        if cached is not None:
+            return cached
 
-    answer_provider: AnswerGenerationProvider | None = None
-    if settings.LLM_PROVIDER == "mock":
-        answer_provider = MockAnswerGenerationProvider(model_id=settings.LLM_MODEL)
-    else:
-        try:
-            llm_client = create_llm_client(settings)
-            answer_provider = LLMAnswerGenerationProvider(llm_client)
-        except ProviderError:
-            answer_provider = None
+        embedding_provider = create_embedding_provider(settings)
+        retriever = create_hybrid_retriever(settings)
 
-    return QuestionAnsweringService(
-        embedding_provider=embedding_provider,
-        retriever=retriever,
-        answer_provider=answer_provider,
-        evidence_builder=EvidenceContextBuilder(max_chunks=settings.FINAL_CONTEXT_TOP_K),
-        generation_timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
-    )
+        answer_provider: AnswerGenerationProvider | None = None
+        if settings.LLM_PROVIDER == "mock":
+            answer_provider = MockAnswerGenerationProvider(model_id=settings.LLM_MODEL)
+        else:
+            try:
+                llm_client = create_llm_client(settings)
+                answer_provider = LLMAnswerGenerationProvider(llm_client)
+            except ProviderError:
+                answer_provider = None
+
+        service = QuestionAnsweringService(
+            embedding_provider=embedding_provider,
+            retriever=retriever,
+            answer_provider=answer_provider,
+            evidence_builder=EvidenceContextBuilder(max_chunks=settings.FINAL_CONTEXT_TOP_K),
+            generation_timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
+        )
+        request.app.state.qa_service = service
+        return service
 
 
 @router.post(

@@ -21,7 +21,7 @@ from studyreg.providers.embeddings import (
     MockEmbeddingProvider,
 )
 from studyreg.providers.exceptions import ProviderConfigurationError
-from studyreg.providers.llm import LLMClient, MockLLMClient
+from studyreg.providers.llm import LlamaCppLLMClient, LLMClient, MockLLMClient
 
 SUPPORTED_PROVIDERS = frozenset({"mock", "local", "eu_api"})
 
@@ -168,7 +168,13 @@ def create_llm_client(settings: Settings | None = None) -> LLMClient:
             )
         return MockLLMClient(model_id=model_id)
 
-    if provider in {"local", "eu_api"}:
+    if provider == "local":
+        return LlamaCppLLMClient(
+            model_path=model_id,
+            n_threads=cfg.CPU_THREAD_LIMIT,
+        )
+
+    if provider == "eu_api":
         raise ProviderConfigurationError(
             f"LLM provider '{provider}' is not implemented in Phase 0; "
             "no silent fallback to mock is permitted.",

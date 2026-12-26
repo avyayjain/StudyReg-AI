@@ -434,3 +434,26 @@ def test_protected_qa_endpoint_enforces_auth_and_returns_cited_answer(monkeypatc
     assert body["citations"][0]["chunk_id"] == str(cand.chunk_id)
     assert body["citations"][0]["page_start"] == 12
     assert body["citations"][0]["page_end"] == 13
+
+
+def test_get_qa_service_caches_singleton_per_app_instance() -> None:
+    import types
+
+    from pydantic import SecretStr
+
+    from studyreg.api.routes.qa import get_qa_service
+
+    cfg = Settings(
+        _env_file=None,
+        SECRET_KEY=SecretStr("qa-cache-test-secret"),
+        DATABASE_PASS=SecretStr("qa-cache-db-pass"),
+        MIGRATION_PASS=SecretStr("qa-cache-mig-pass"),
+        EMBEDDING_PROVIDER="mock",
+        RERANKER_PROVIDER="mock",
+        LLM_PROVIDER="mock",
+    )
+    fake_request = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespace()))
+    first = get_qa_service(fake_request, cfg)  # type: ignore[arg-type]
+    second = get_qa_service(fake_request, cfg)  # type: ignore[arg-type]
+    assert first is second
+    assert fake_request.app.state.qa_service is first

@@ -38,7 +38,7 @@ from studyreg.providers.exceptions import (
     ProviderTimeoutError,
 )
 from studyreg.providers.factory import create_embedding_provider, create_llm_client
-from studyreg.providers.llm import LLMClient, MockLLMClient
+from studyreg.providers.llm import LlamaCppLLMClient, LLMClient, MockLLMClient
 from studyreg.providers.schemas import (
     EmbeddingBatchResult,
     EmbeddingQueryResult,
@@ -73,6 +73,7 @@ __all__ = [
     "LLMGenerationRequest",
     "LLMGenerationResponse",
     "LLMMessage",
+    "LlamaCppLLMClient",
     "MockEmbeddingProvider",
     "MockLLMClient",
     "MockDocumentParserProvider",
