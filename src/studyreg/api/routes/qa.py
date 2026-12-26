@@ -17,6 +17,7 @@ from studyreg.api.dependencies import (
     get_study_program_repository,
     map_authorization_error_to_response,
 )
+from studyreg.api.rate_limit import InMemoryRateLimiter, enforce_rate_limit
 from studyreg.config import Settings
 from studyreg.db import get_db_session
 from studyreg.providers import create_embedding_provider, create_llm_client
@@ -28,6 +29,7 @@ from studyreg.qa import (
     MockAnswerGenerationProvider,
     QuestionAnsweringService,
 )
+from studyreg.qa.cache import ExactAnswerCache
 from studyreg.repositories import StudyProgramRepository
 from studyreg.retrieval import create_hybrid_retriever
 from studyreg.schemas.qa import QACitationResponse, QARequest, QAResponse
@@ -35,6 +37,7 @@ from studyreg.security import AuthorizationError, AuthorizationPolicy, HumanPrin
 
 router = APIRouter(prefix="/api/v1/programs", tags=["qa"])
 _QA_SERVICE_LOCK = threading.Lock()
+_QA_RATE_LIMITER = InMemoryRateLimiter(max_requests=60, window_seconds=60.0)
 
 
 def get_qa_service(
@@ -69,6 +72,7 @@ def get_qa_service(
             retriever=retriever,
             answer_provider=answer_provider,
             evidence_builder=EvidenceContextBuilder(max_chunks=settings.FINAL_CONTEXT_TOP_K),
+            answer_cache=ExactAnswerCache(max_entries=256, ttl_seconds=86400.0),
             generation_timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
         )
         request.app.state.qa_service = service
@@ -83,6 +87,7 @@ def get_qa_service(
 def ask_program_question(
     program_id: uuid.UUID,
     payload: QARequest,
+    request: Request,
     principal: Annotated[HumanPrincipal, Depends(get_current_human_principal)],
     policy: Annotated[AuthorizationPolicy, Depends(get_authorization_policy)],
     session: Annotated[Session, Depends(get_db_session)],
@@ -90,6 +95,12 @@ def ask_program_question(
     qa_service: Annotated[QuestionAnsweringService, Depends(get_qa_service)],
 ) -> QAResponse | JSONResponse:
     """Execute authorized, evidence-grounded Q&A for a single study program."""
+    enforce_rate_limit(
+        _QA_RATE_LIMITER,
+        request,
+        user_id=str(principal.user_id),
+        bucket="qa",
+    )
     try:
         policy.require_program_access(
             principal,

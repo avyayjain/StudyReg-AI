@@ -28,6 +28,7 @@ from studyreg.db import (
     dispose_engine,
     get_engine,
 )
+from studyreg.metrics import metrics
 from studyreg.security.logging import install_pii_safe_logging
 
 logger = logging.getLogger("studyreg.api")
@@ -69,6 +70,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = cfg
+
+    _SAFE_HTTP_ERROR_MESSAGES[status.HTTP_429_TOO_MANY_REQUESTS] = (
+        "Rate limit exceeded. Please retry shortly."
+    )
+
+    @app.middleware("http")
+    async def _security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"
+        )
+        if cfg.APP_ENV == "production" and request.url.scheme == "https":
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        if response.status_code >= 400:
+            metrics.increment("http_errors")
+        metrics.increment("http_requests")
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_exception_handler(

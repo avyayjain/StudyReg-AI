@@ -8,12 +8,14 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
+from studyreg.metrics import metrics
 from studyreg.models.validators import sanitize_error_message
 from studyreg.providers.embeddings.base import EmbeddingProvider
 from studyreg.providers.exceptions import ProviderError
+from studyreg.qa.cache import ExactAnswerCache, build_answer_cache_key
 from studyreg.qa.evidence import EvidenceContextBuilder
 from studyreg.qa.orchestrator import CrossReferenceOrchestrator, OrchestratorConfig
-from studyreg.qa.provider import AnswerGenerationProvider
+from studyreg.qa.provider import PROMPT_VERSION, AnswerGenerationProvider
 from studyreg.qa.schemas import AbstentionReason, EvidenceItem, QACitation, QAResult
 from studyreg.retrieval.base import RetrieverProvider
 from studyreg.security.authorization import AuthorizationPolicy
@@ -80,6 +82,7 @@ class QuestionAnsweringService:
         answer_provider: AnswerGenerationProvider | None,
         evidence_builder: EvidenceContextBuilder | None = None,
         orchestrator: CrossReferenceOrchestrator | None = None,
+        answer_cache: ExactAnswerCache | None = None,
         generation_timeout_seconds: float = 30.0,
     ) -> None:
         self._embedding_provider = embedding_provider
@@ -90,6 +93,7 @@ class QuestionAnsweringService:
             retriever=retriever,
             config=OrchestratorConfig(max_retrieved_chunks=self._evidence_builder.max_chunks),
         )
+        self._answer_cache = answer_cache
         self._generation_timeout_seconds = generation_timeout_seconds
 
     def _abstain(
@@ -212,6 +216,33 @@ class QuestionAnsweringService:
 
         provider_id = self._answer_provider.provider_id
         model_id = self._answer_provider.model_id
+        evidence_ids = {item.chunk_id for item in bundle.items}
+        cache_key: str | None = None
+        if self._answer_cache is not None:
+            try:
+                cache_key = build_answer_cache_key(
+                    question=normalized_question,
+                    institution_id=institution_id,
+                    study_program_id=study_program_id,
+                    regulation_version_id=regulation_version_id,
+                    effective_on=effective_on,
+                    evidence=bundle.items,
+                    prompt_version=PROMPT_VERSION,
+                    provider_id=provider_id,
+                    model_id=model_id,
+                )
+                cached = self._answer_cache.get(cache_key, valid_chunk_ids=evidence_ids)
+                if cached is not None:
+                    metrics.increment("qa_cache_hits")
+                    return cached
+                metrics.increment("qa_cache_misses")
+            except Exception as exc:
+                logger.warning(
+                    "Answer cache lookup failed; falling back to generation (detail=%s).",
+                    _safe_error_detail(exc),
+                )
+                cache_key = None
+
         try:
             draft = self._answer_provider.generate_answer(
                 question=normalized_question,
@@ -224,6 +255,9 @@ class QuestionAnsweringService:
                 if exc.error_code == "MALFORMED_QA_OUTPUT"
                 else "generation_unavailable"
             )
+            if reason == "malformed_provider_output":
+                metrics.increment("qa_malformed_outputs")
+            metrics.increment("qa_abstentions")
             logger.warning(
                 "Q&A generation failed; abstaining safely (provider=%s, detail=%s).",
                 provider_id,
@@ -295,7 +329,7 @@ class QuestionAnsweringService:
                 seen_ids.add(cid)
                 verified_citations.append(_build_citation(evidence_by_id[cid]))
 
-        return QAResult(
+        result = QAResult(
             status="answered",
             abstained=False,
             answer=draft.answer_text.strip(),
@@ -313,3 +347,12 @@ class QuestionAnsweringService:
             conflicting_provisions=orchestrated.conflicting_provisions,
             conflict_detail=orchestrated.conflict_detail,
         )
+        if self._answer_cache is not None and cache_key is not None:
+            try:
+                self._answer_cache.put(cache_key, result)
+            except Exception as exc:
+                logger.warning(
+                    "Answer cache store failed; returning validated response (detail=%s).",
+                    _safe_error_detail(exc),
+                )
+        return result
