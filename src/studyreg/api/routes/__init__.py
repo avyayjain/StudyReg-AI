@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from studyreg.api.routes.admin import router as admin_router
+from studyreg.api.routes.auth import router as auth_router
 from studyreg.api.routes.catalog import router as catalog_router
 from studyreg.api.routes.citations import router as citations_router
 from studyreg.api.routes.documents import router as documents_router
@@ -13,6 +14,7 @@ from studyreg.api.routes.qa import router as qa_router
 
 __all__ = [
     "admin_router",
+    "auth_router",
     "catalog_router",
     "citations_router",
     "documents_router",

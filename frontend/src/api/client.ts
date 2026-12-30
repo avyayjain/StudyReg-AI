@@ -1,13 +1,19 @@
 import { getAppEnv } from "../config/env";
 import type {
   ApiErrorPayload,
+  AuthConfigResponse,
   CitationDetailResponse,
   DocumentProcessingStatusResponse,
+  LoginRequest,
   MeResponse,
   ProgramListResponse,
+  PublicProgramOption,
   QARequest,
   QAResponse,
+  RegisterRequest,
+  RegisterResponse,
   RegulationCatalogResponse,
+  SessionResponse,
 } from "../types/api";
 
 export class ApiError extends Error {
@@ -25,25 +31,44 @@ export class ApiError extends Error {
 export interface ApiClientOptions {
   baseUrl?: string;
   getToken: () => string | null;
+  getCsrfToken?: () => string | null;
   onUnauthorized?: () => void;
   fetchImpl?: typeof fetch;
 }
 
+function readCsrfCookie(): string | null {
+  try {
+    const match = document.cookie.match(/(?:^|;\s*)studyreg_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 export class StudyRegApiClient {
   private readonly baseUrl: string;
   private readonly getToken: () => string | null;
+  private readonly getCsrfToken?: () => string | null;
   private readonly onUnauthorized?: () => void;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = (options.baseUrl ?? getAppEnv().apiBaseUrl).replace(/\/+$/, "");
     this.getToken = options.getToken;
+    this.getCsrfToken = options.getCsrfToken;
     this.onUnauthorized = options.onUnauthorized;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    opts: { skipUnauthorizedHook?: boolean } = {},
+  ): Promise<T> {
     const token = this.getToken();
+    const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
     if (init.body && !headers.has("Content-Type")) {
@@ -51,6 +76,11 @@ export class StudyRegApiClient {
     }
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
+    } else if (MUTATING_METHODS.has(method)) {
+      const csrf = this.getCsrfToken?.() ?? readCsrfCookie();
+      if (csrf) {
+        headers.set("X-CSRF-Token", csrf);
+      }
     }
 
     let response: Response;
@@ -58,6 +88,7 @@ export class StudyRegApiClient {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         ...init,
         headers,
+        credentials: "include",
       });
     } catch {
       throw new ApiError("Network error while contacting StudyReg AI API.", 0, "NETWORK_ERROR");
@@ -74,7 +105,7 @@ export class StudyRegApiClient {
     }
 
     if (!response.ok) {
-      if (response.status === 401) {
+      if (response.status === 401 && !opts.skipUnauthorizedHook) {
         this.onUnauthorized?.();
       }
       const errObj = (payload && typeof payload === "object" ? payload : {}) as ApiErrorPayload;
@@ -103,6 +134,54 @@ export class StudyRegApiClient {
     }
 
     return payload as T;
+  }
+
+  getAuthConfig(): Promise<AuthConfigResponse> {
+    return this.request<AuthConfigResponse>(
+      "/api/v1/auth/config",
+      {},
+      { skipUnauthorizedHook: true },
+    );
+  }
+
+  listRegistrationPrograms(): Promise<PublicProgramOption[]> {
+    return this.request<PublicProgramOption[]>(
+      "/api/v1/auth/programs",
+      {},
+      { skipUnauthorizedHook: true },
+    );
+  }
+
+  register(body: RegisterRequest): Promise<RegisterResponse> {
+    return this.request<RegisterResponse>(
+      "/api/v1/auth/register",
+      { method: "POST", body: JSON.stringify(body) },
+      { skipUnauthorizedHook: true },
+    );
+  }
+
+  login(body: LoginRequest): Promise<SessionResponse> {
+    return this.request<SessionResponse>(
+      "/api/v1/auth/login",
+      { method: "POST", body: JSON.stringify(body) },
+      { skipUnauthorizedHook: true },
+    );
+  }
+
+  getSession(): Promise<SessionResponse> {
+    return this.request<SessionResponse>(
+      "/api/v1/auth/session",
+      {},
+      { skipUnauthorizedHook: true },
+    );
+  }
+
+  logout(): Promise<{ status: string }> {
+    return this.request<{ status: string }>(
+      "/api/v1/auth/logout",
+      { method: "POST" },
+      { skipUnauthorizedHook: true },
+    );
   }
 
   getMe(): Promise<MeResponse> {
@@ -166,7 +245,10 @@ export class StudyRegApiClient {
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
     }
-    const response = await this.fetchImpl(`${this.baseUrl}${relativePath}`, { headers });
+    const response = await this.fetchImpl(`${this.baseUrl}${relativePath}`, {
+      headers,
+      credentials: "include",
+    });
     if (!response.ok) {
       if (response.status === 401) {
         this.onUnauthorized?.();

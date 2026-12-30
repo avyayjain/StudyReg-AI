@@ -11,15 +11,26 @@ import logging
 import threading
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from studyreg.api.dependencies.admin import _extract_bearer_token, get_request_settings
 from studyreg.config import Settings
 from studyreg.db import get_db_session
+from studyreg.models import (
+    AuthSession,
+    GlobalRole,
+    MembershipStatus,
+    ProgramMembershipRole,
+    StudyProgram,
+    User,
+    UserProgramMembership,
+)
 from studyreg.security import (
     AnonymousPrincipal,
     AuthenticationError,
@@ -28,10 +39,17 @@ from studyreg.security import (
     AuthorizationPolicy,
     HumanPrincipal,
     IdentityProvider,
+    ProgramMembershipGrant,
     WorkerIdentityProvider,
     WorkerServicePrincipal,
     create_human_identity_provider,
     create_worker_identity_provider,
+)
+from studyreg.security.passwords import (
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    hash_session_token,
+    verify_csrf_token,
 )
 from studyreg.services import IdentityResolutionService
 
@@ -161,26 +179,97 @@ def _resolve_verified_human(
     return principal
 
 
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _resolve_cookie_session_human(
+    request: Request,
+    session: Session,
+    *,
+    require_csrf: bool = True,
+) -> tuple[HumanPrincipal, AuthSession] | None:
+    raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+    if not raw_cookie or not raw_cookie.strip():
+        return None
+    token_hash = hash_session_token(raw_cookie.strip())
+    auth_session = session.scalar(select(AuthSession).where(AuthSession.token_hash == token_hash))
+    now = datetime.now(UTC)
+    if (
+        auth_session is None
+        or auth_session.revoked_at is not None
+        or auth_session.expires_at <= now
+    ):
+        raise _unauthorized("Session expired or invalid. Please sign in again.")
+
+    user = session.get(User, auth_session.user_id)
+    if user is None or not user.is_active:
+        raise _unauthorized("Account is inactive or unavailable.")
+
+    if require_csrf and request.method.upper() in _STATE_CHANGING_METHODS:
+        supplied_csrf = request.headers.get(CSRF_HEADER_NAME)
+        if not verify_csrf_token(supplied_csrf, auth_session.csrf_token):
+            raise _forbidden("CSRF verification failed. Please reload and try again.")
+
+    rows = session.execute(
+        select(UserProgramMembership, StudyProgram.institution_id)
+        .join(StudyProgram, StudyProgram.id == UserProgramMembership.study_program_id)
+        .where(
+            UserProgramMembership.user_id == user.id,
+            UserProgramMembership.status == MembershipStatus.ACTIVE.value,
+        )
+    ).all()
+    grants = tuple(
+        ProgramMembershipGrant(
+            study_program_id=membership.study_program_id,
+            institution_id=institution_id,
+            role=ProgramMembershipRole(membership.role),
+            status=MembershipStatus(membership.status),
+            granted_at=membership.granted_at,
+            expires_at=membership.expires_at,
+        )
+        for membership, institution_id in rows
+        if membership.expires_at is None or membership.expires_at > now
+    )
+    principal = HumanPrincipal(
+        user_id=user.id,
+        issuer=user.issuer,
+        external_subject=user.external_subject,
+        global_role=GlobalRole(user.global_role) if user.global_role is not None else None,
+        is_active=user.is_active,
+        memberships=grants,
+        token_expires_at=auth_session.expires_at,
+    )
+    return principal, auth_session
+
+
 def get_current_human_principal(
     request: Request,
     _credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_oidc_bearer_scheme)],
-    provider: Annotated[IdentityProvider, Depends(get_human_identity_provider)],
+    settings: Annotated[Settings, Depends(get_request_settings)],
     session: Annotated[Session, Depends(get_db_session)],
     resolver: Annotated[IdentityResolutionService, Depends(get_identity_resolution_service)],
 ) -> HumanPrincipal:
-    """Require valid Bearer token strictly from Authorization header and resolve DB user."""
+    """Authenticate via Authorization Bearer JWT (priority) or HttpOnly session cookie + CSRF."""
     raw_header = request.headers.get("authorization")
-    token = _extract_bearer_token(raw_header)
-    if token is None:
-        logger.warning("Rejected unauthenticated request: missing or malformed Bearer header.")
-        raise _unauthorized()
+    if raw_header is not None:
+        token = _extract_bearer_token(raw_header)
+        if token is None:
+            logger.warning("Rejected unauthenticated request: missing or malformed Bearer header.")
+            raise _unauthorized()
+        provider = get_human_identity_provider(request, settings)
+        return _resolve_verified_human(
+            token=token,
+            provider=provider,
+            session=session,
+            resolver=resolver,
+        )
 
-    return _resolve_verified_human(
-        token=token,
-        provider=provider,
-        session=session,
-        resolver=resolver,
-    )
+    cookie_result = _resolve_cookie_session_human(request, session)
+    if cookie_result is not None:
+        return cookie_result[0]
+
+    logger.warning("Rejected unauthenticated request: missing Bearer header and session cookie.")
+    raise _unauthorized()
 
 
 def get_optional_principal(
@@ -190,28 +279,27 @@ def get_optional_principal(
     session: Annotated[Session, Depends(get_db_session)],
     resolver: Annotated[IdentityResolutionService, Depends(get_identity_resolution_service)],
 ) -> HumanPrincipal | AnonymousPrincipal:
-    """Return authenticated HumanPrincipal or AnonymousPrincipal when explicitly enabled.
-
-    If an `Authorization` header is supplied, invalid or expired credentials always return
-    `401 Unauthorized` rather than silently downgrading to anonymous access.
-    """
+    """Return authenticated HumanPrincipal (Bearer or cookie) or AnonymousPrincipal if enabled."""
     raw_header = request.headers.get("authorization")
-    if raw_header is None:
-        if settings.AUTH_ALLOW_ANONYMOUS_PUBLIC:
-            return AnonymousPrincipal()
-        raise _unauthorized()
+    if raw_header is not None:
+        token = _extract_bearer_token(raw_header)
+        if token is None:
+            raise _unauthorized()
+        provider = get_human_identity_provider(request, settings)
+        return _resolve_verified_human(
+            token=token,
+            provider=provider,
+            session=session,
+            resolver=resolver,
+        )
 
-    token = _extract_bearer_token(raw_header)
-    if token is None:
-        raise _unauthorized()
+    cookie_result = _resolve_cookie_session_human(request, session)
+    if cookie_result is not None:
+        return cookie_result[0]
 
-    provider = get_human_identity_provider(request, settings)
-    return _resolve_verified_human(
-        token=token,
-        provider=provider,
-        session=session,
-        resolver=resolver,
-    )
+    if settings.AUTH_ALLOW_ANONYMOUS_PUBLIC:
+        return AnonymousPrincipal()
+    raise _unauthorized()
 
 
 def get_current_worker_principal(

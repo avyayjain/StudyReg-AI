@@ -9,67 +9,50 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, StudyRegApiClient } from "../api/client";
-import type { MeResponse } from "../types/api";
-
-const TOKEN_STORAGE_KEY = "studyreg.auth.bearer_token";
+import type {
+  AuthConfigResponse,
+  LoginRequest,
+  MeResponse,
+  RegisterRequest,
+  RegisterResponse,
+} from "../types/api";
 
 export interface AuthState {
   token: string | null;
   user: MeResponse | null;
+  authConfig: AuthConfigResponse | null;
   isLoading: boolean;
   error: string | null;
   isAuthenticated: boolean;
   apiClient: StudyRegApiClient;
-  signInWithToken: (token: string) => Promise<void>;
-  signOut: () => void;
+  login: (payload: LoginRequest) => Promise<void>;
+  register: (payload: RegisterRequest) => Promise<RegisterResponse>;
+  signOut: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  clearError: () => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
-
-function readStoredToken(): string | null {
-  try {
-    const raw = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredToken(token: string | null): void {
-  try {
-    if (token) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage unavailability in restricted browser contexts.
-  }
-}
 
 export interface AuthProviderProps {
   children: ReactNode;
   clientFactory?: (options: {
     getToken: () => string | null;
+    getCsrfToken: () => string | null;
     onUnauthorized: () => void;
   }) => StudyRegApiClient;
 }
 
 export function AuthProvider({ children, clientFactory }: AuthProviderProps) {
-  const initialToken = readStoredToken();
-  const [token, setToken] = useState<string | null>(initialToken);
   const [user, setUser] = useState<MeResponse | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(Boolean(initialToken));
+  const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const tokenRef = useRef<string | null>(token);
-  tokenRef.current = token;
+  const csrfTokenRef = useRef<string | null>(null);
 
-  const signOut = useCallback(() => {
-    tokenRef.current = null;
-    writeStoredToken(null);
-    setToken(null);
+  const clearSessionState = useCallback(() => {
+    csrfTokenRef.current = null;
     setUser(null);
     setError(null);
     setIsLoading(false);
@@ -77,70 +60,76 @@ export function AuthProvider({ children, clientFactory }: AuthProviderProps) {
 
   const apiClient = useMemo(() => {
     const options = {
-      getToken: () => tokenRef.current,
-      onUnauthorized: signOut,
+      getToken: () => null,
+      getCsrfToken: () => csrfTokenRef.current,
+      onUnauthorized: clearSessionState,
     };
     return clientFactory ? clientFactory(options) : new StudyRegApiClient(options);
-  }, [clientFactory, signOut]);
+  }, [clientFactory, clearSessionState]);
 
   const refreshUser = useCallback(async () => {
-    if (!tokenRef.current) {
-      setUser(null);
-      setIsLoading(false);
-      return;
-    }
     setIsLoading(true);
-    setError(null);
     try {
-      const me = await apiClient.getMe();
-      setUser(me);
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Unable to verify authentication session.";
-      setError(message);
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        tokenRef.current = null;
-        writeStoredToken(null);
-        setToken(null);
-        setUser(null);
-      }
+      const session = await apiClient.getSession();
+      csrfTokenRef.current = session.csrf_token;
+      setUser(session.user);
+      setError(null);
+    } catch {
+      csrfTokenRef.current = null;
+      setUser(null);
     } finally {
       setIsLoading(false);
     }
   }, [apiClient]);
 
   useEffect(() => {
-    if (initialToken) {
-      void refreshUser();
-    }
-  }, [initialToken, refreshUser]);
-
-  const signInWithToken = useCallback(
-    async (rawToken: string) => {
-      const cleaned = rawToken.trim();
-      if (!cleaned) {
-        setError("Bearer token is required.");
-        return;
+    let active = true;
+    async function bootstrap() {
+      try {
+        const [config, session] = await Promise.allSettled([
+          typeof apiClient.getAuthConfig === "function"
+            ? apiClient.getAuthConfig()
+            : Promise.reject(new Error("no config")),
+          typeof apiClient.getSession === "function"
+            ? apiClient.getSession()
+            : Promise.reject(new Error("no session")),
+        ]);
+        if (!active) return;
+        if (config.status === "fulfilled") {
+          setAuthConfig(config.value);
+        }
+        if (session.status === "fulfilled") {
+          csrfTokenRef.current = session.value.csrf_token;
+          setUser(session.value.user);
+        } else {
+          csrfTokenRef.current = null;
+          setUser(null);
+        }
+      } finally {
+        if (active) setIsLoading(false);
       }
-      tokenRef.current = cleaned;
+    }
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [apiClient]);
+
+  const login = useCallback(
+    async (payload: LoginRequest) => {
       setIsLoading(true);
       setError(null);
       try {
-        const me = await apiClient.getMe();
-        writeStoredToken(cleaned);
-        setToken(cleaned);
-        setUser(me);
+        const session = await apiClient.login(payload);
+        csrfTokenRef.current = session.csrf_token;
+        setUser(session.user);
       } catch (err) {
-        tokenRef.current = null;
-        writeStoredToken(null);
-        setToken(null);
+        csrfTokenRef.current = null;
         setUser(null);
         const message =
           err instanceof ApiError
             ? err.message
-            : "Authentication failed while contacting StudyReg AI.";
+            : "Unable to sign in. Please check your credentials and try again.";
         setError(message);
         throw err;
       } finally {
@@ -150,19 +139,51 @@ export function AuthProvider({ children, clientFactory }: AuthProviderProps) {
     [apiClient],
   );
 
+  const register = useCallback(
+    async (payload: RegisterRequest): Promise<RegisterResponse> => {
+      setError(null);
+      try {
+        return await apiClient.register(payload);
+      } catch (err) {
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : "Unable to complete registration. Please try again.";
+        setError(message);
+        throw err;
+      }
+    },
+    [apiClient],
+  );
+
+  const signOut = useCallback(async () => {
+    try {
+      await apiClient.logout();
+    } catch {
+      // Clear client state even if session is already expired server-side.
+    } finally {
+      clearSessionState();
+    }
+  }, [apiClient, clearSessionState]);
+
+  const clearError = useCallback(() => setError(null), []);
+
   const value: AuthState = useMemo(
     () => ({
-      token,
+      token: null,
       user,
+      authConfig,
       isLoading,
       error,
-      isAuthenticated: Boolean(token && user),
+      isAuthenticated: Boolean(user),
       apiClient,
-      signInWithToken,
+      login,
+      register,
       signOut,
       refreshUser,
+      clearError,
     }),
-    [token, user, isLoading, error, apiClient, signInWithToken, signOut, refreshUser],
+    [user, authConfig, isLoading, error, apiClient, login, register, signOut, refreshUser, clearError],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -18,27 +18,31 @@ function makeClientFactory(fetchImpl: typeof fetch) {
 
 describe("DashboardPage", () => {
   beforeEach(() => {
-    window.sessionStorage.setItem("studyreg.auth.bearer_token", "test-jwt");
+    window.sessionStorage.clear();
   });
 
   it("loads user profile, switches between programs, and displays regulations", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "11111111-1111-1111-1111-111111111111",
-            global_role: null,
-            is_active: true,
-            memberships: [
-              {
-                study_program_id: "prog-1",
-                institution_id: "inst-1",
-                role: "student",
-                status: "active",
-                expires_at: null,
-              },
-            ],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "11111111-1111-1111-1111-111111111111",
+              global_role: null,
+              is_active: true,
+              memberships: [
+                {
+                  study_program_id: "prog-1",
+                  institution_id: "inst-1",
+                  role: "student",
+                  status: "active",
+                  expires_at: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -135,13 +139,17 @@ describe("DashboardPage", () => {
   it("displays an error alert when programs fail to load", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -166,13 +174,17 @@ describe("DashboardPage", () => {
   it("displays an empty state when no study programs are assigned", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-empty",
-            global_role: null,
-            is_active: true,
-            memberships: [],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-empty",
+              global_role: null,
+              is_active: true,
+              memberships: [],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );

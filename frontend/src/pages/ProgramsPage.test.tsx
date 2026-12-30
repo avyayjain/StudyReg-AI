@@ -18,27 +18,31 @@ function makeClientFactory(fetchImpl: typeof fetch) {
 
 describe("ProgramsPage — Regulation Explorer & Document Status", () => {
   beforeEach(() => {
-    window.sessionStorage.setItem("studyreg.auth.bearer_token", "test-jwt");
+    window.sessionStorage.clear();
   });
 
   it("displays regulations, read-only upload notice, and document processing status", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [
-              {
-                study_program_id: "prog-1",
-                institution_id: "inst-1",
-                role: "student",
-                status: "active",
-                expires_at: null,
-              },
-            ],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [
+                {
+                  study_program_id: "prog-1",
+                  institution_id: "inst-1",
+                  role: "student",
+                  status: "active",
+                  expires_at: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -161,21 +165,25 @@ describe("ProgramsPage — Regulation Explorer & Document Status", () => {
   it("filters regulations by search text and surfaces 403 document status errors", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [
-              {
-                study_program_id: "prog-1",
-                institution_id: "inst-1",
-                role: "student",
-                status: "active",
-                expires_at: null,
-              },
-            ],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [
+                {
+                  study_program_id: "prog-1",
+                  institution_id: "inst-1",
+                  role: "student",
+                  status: "active",
+                  expires_at: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );

@@ -18,27 +18,31 @@ function makeClientFactory(fetchImpl: typeof fetch) {
 
 describe("QAWorkspacePage — Bilingual Q&A, Citations, and Abstention", () => {
   beforeEach(() => {
-    window.sessionStorage.setItem("studyreg.auth.bearer_token", "test-jwt");
+    window.sessionStorage.clear();
   });
 
   it("supports German and English Q&A, renders clickable citations, and navigates to document evidence", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [
-              {
-                study_program_id: "prog-1",
-                institution_id: "inst-1",
-                role: "student",
-                status: "active",
-                expires_at: null,
-              },
-            ],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [
+                {
+                  study_program_id: "prog-1",
+                  institution_id: "inst-1",
+                  role: "student",
+                  status: "active",
+                  expires_at: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -198,13 +202,17 @@ describe("QAWorkspacePage — Bilingual Q&A, Citations, and Abstention", () => {
   it("displays API error alert when Q&A request fails", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -273,21 +281,25 @@ describe("QAWorkspacePage — Bilingual Q&A, Citations, and Abstention", () => {
 
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/me")) {
+      if (url.endsWith("/api/v1/auth/session")) {
         return new Response(
           JSON.stringify({
-            user_id: "u-1",
-            global_role: null,
-            is_active: true,
-            memberships: [
-              {
-                study_program_id: "prog-1",
-                institution_id: "inst-1",
-                role: "student",
-                status: "active",
-                expires_at: null,
-              },
-            ],
+            csrf_token: "csrf-test",
+            auth_method: "cookie",
+            user: {
+              user_id: "u-1",
+              global_role: null,
+              is_active: true,
+              memberships: [
+                {
+                  study_program_id: "prog-1",
+                  institution_id: "inst-1",
+                  role: "student",
+                  status: "active",
+                  expires_at: null,
+                },
+              ],
+            },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -323,6 +335,17 @@ describe("QAWorkspacePage — Bilingual Q&A, Citations, and Abstention", () => {
             as_of_date: "2026-12-22",
             total: 0,
             items: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/auth/config")) {
+        return new Response(
+          JSON.stringify({
+            local_auth_enabled: true,
+            oidc_enabled: false,
+            email_verification_enabled: false,
+            password_reset_enabled: false,
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );

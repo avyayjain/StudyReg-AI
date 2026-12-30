@@ -29,6 +29,50 @@ export interface MeResponse {
   global_role: GlobalRole | null;
   is_active: boolean;
   memberships: MeMembershipItem[];
+  full_name?: string | null;
+  email_verified?: boolean;
+}
+
+export interface AuthConfigResponse {
+  local_auth_enabled: boolean;
+  oidc_enabled: boolean;
+  email_verification_enabled: boolean;
+  password_reset_enabled: boolean;
+}
+
+export interface PublicProgramOption {
+  id: string;
+  program_code: string;
+  title: string;
+  degree_type: string;
+}
+
+export interface RegisterRequest {
+  full_name: string;
+  email: string;
+  password: string;
+  confirm_password: string;
+  program_id?: string | null;
+  accept_terms: boolean;
+}
+
+export interface RegisterResponse {
+  status: string;
+  email_verified: boolean;
+  verification_status: string;
+  message: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+  remember_me?: boolean;
+}
+
+export interface SessionResponse {
+  user: MeResponse;
+  csrf_token: string;
+  auth_method: string;
 }
 
 export interface ProgramSummaryResponse {

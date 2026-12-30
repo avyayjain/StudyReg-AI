@@ -6,12 +6,14 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { ProgramsPage } from "./pages/ProgramsPage";
 import { QAWorkspacePage } from "./pages/QAWorkspacePage";
+import { RegisterPage } from "./pages/RegisterPage";
 import { SignInPage } from "./pages/SignInPage";
 
 export function AppRoutes() {
   return (
     <Routes>
       <Route path="/sign-in" element={<SignInPage />} />
+      <Route path="/register" element={<RegisterPage />} />
       <Route
         element={
           <ProtectedRoute>

@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from studyreg.api.routes import (
     admin_router,
+    auth_router,
     catalog_router,
     citations_router,
     documents_router,
@@ -131,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(health_router)
+    app.include_router(auth_router)
     app.include_router(me_router)
     app.include_router(programs_router)
     app.include_router(catalog_router)

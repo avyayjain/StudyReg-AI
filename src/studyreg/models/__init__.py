@@ -44,6 +44,7 @@ from studyreg.models.feedback import Feedback
 from studyreg.models.ingestion_event import IngestionEvent
 from studyreg.models.ingestion_job import IngestionJob
 from studyreg.models.institution import Institution
+from studyreg.models.local_auth import AuthSession, LocalCredential
 from studyreg.models.paragraph import Paragraph
 from studyreg.models.program_regulation_applicability import ProgramRegulationApplicability
 from studyreg.models.query_log import QueryLog
@@ -67,6 +68,7 @@ __all__ = [
     "ApplicabilityScope",
     "AuditActorType",
     "AuditOutcome",
+    "AuthSession",
     "Base",
     "Chunk",
     "ChunkElement",
@@ -91,6 +93,7 @@ __all__ = [
     "IngestionJobType",
     "Institution",
     "LEASED_UPLOAD_INTENT_STATUSES",
+    "LocalCredential",
     "MembershipStatus",
     "Paragraph",
     "ProcessingStatus",
